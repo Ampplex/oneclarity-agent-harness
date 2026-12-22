@@ -1,0 +1,30 @@
+services:
+  sandbox-image:
+    build:
+      context: .
+      dockerfile: docker/sandbox.Dockerfile
+    image: oneclarity-sandbox:latest
+    command: ["true"]
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - HARNESS_WORKSPACE_VOLUME=oneclarity_workspaces
+      - HARNESS_DB_PATH=/data/harness.db
+      - SANDBOX_IMAGE=oneclarity-sandbox:latest
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - oneclarity_workspaces:/workspace
+      - harness_data:/data
+    depends_on:
+      sandbox-image:
+        condition: service_completed_successfully
+
+volumes:
+  oneclarity_workspaces:
+    name: oneclarity_workspaces
+  harness_data:
