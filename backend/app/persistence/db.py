@@ -77,6 +77,8 @@ class TraceStore:
         model: str,
         test_command: str | None = None,
         max_steps: int = 30,
+        max_cost_usd: float = 1.0,
+        max_seconds: int = 600,
     ) -> None:
         now = utc_now()
         async with aiosqlite.connect(self.db_path) as db:
@@ -85,10 +87,22 @@ class TraceStore:
                 """
                 INSERT INTO runs (
                     run_id, task, repo_path, test_command, provider, model,
-                    status, max_steps, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'RUNNING', ?, ?, ?)
+                    status, max_steps, max_cost_usd, max_seconds, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'RUNNING', ?, ?, ?, ?, ?)
                 """,
-                (run_id, task, repo_path, test_command, provider, model, max_steps, now, now),
+                (
+                    run_id,
+                    task,
+                    repo_path,
+                    test_command,
+                    provider,
+                    model,
+                    max_steps,
+                    max_cost_usd,
+                    max_seconds,
+                    now,
+                    now,
+                ),
             )
             await db.commit()
 
@@ -99,6 +113,26 @@ class TraceStore:
                 "UPDATE runs SET status = ?, updated_at = ? WHERE run_id = ?",
                 (status, utc_now(), run_id),
             )
+            await db.commit()
+
+    async def update_run_progress(
+        self,
+        run_id: str,
+        total_cost_usd: float,
+        status: str | None = None,
+    ) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("PRAGMA foreign_keys=ON;")
+            if status is not None:
+                await db.execute(
+                    "UPDATE runs SET total_cost_usd = ?, status = ?, updated_at = ? WHERE run_id = ?",
+                    (total_cost_usd, status, utc_now(), run_id),
+                )
+            else:
+                await db.execute(
+                    "UPDATE runs SET total_cost_usd = ?, updated_at = ? WHERE run_id = ?",
+                    (total_cost_usd, utc_now(), run_id),
+                )
             await db.commit()
 
     async def append_event(
@@ -143,19 +177,33 @@ class TraceStore:
         run_id: str,
         step_number: int,
         messages: list[dict[str, Any]],
+        compaction_cursor: int = 0,
+        action_hashes: list[str] | None = None,
     ) -> None:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA foreign_keys=ON;")
             await db.execute(
                 """
-                INSERT INTO checkpoints (run_id, last_committed_step, messages_json, updated_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO checkpoints (
+                    run_id, last_committed_step, messages_json,
+                    compaction_cursor, action_hashes_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     last_committed_step = excluded.last_committed_step,
                     messages_json = excluded.messages_json,
+                    compaction_cursor = excluded.compaction_cursor,
+                    action_hashes_json = excluded.action_hashes_json,
                     updated_at = excluded.updated_at
                 """,
-                (run_id, step_number, json.dumps(messages), utc_now()),
+                (
+                    run_id,
+                    step_number,
+                    json.dumps(messages),
+                    compaction_cursor,
+                    json.dumps(action_hashes or []),
+                    utc_now(),
+                ),
             )
             await db.commit()
 
