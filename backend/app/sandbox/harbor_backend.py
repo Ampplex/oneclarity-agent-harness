@@ -84,5 +84,5 @@ class HarborSandboxBackend(SandboxBackend):
         return False, res.output
 
     async def git_diff(self) -> str:
-        res = await self.exec_command("git diff 2>/dev/null || true", timeout_sec=10)
+        res = await self.exec_command("git -c safe.directory='*' diff 2>/dev/null || true", timeout_sec=10)
         return res.output

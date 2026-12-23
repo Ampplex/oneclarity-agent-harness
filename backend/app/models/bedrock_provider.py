@@ -144,9 +144,12 @@ class BedrockProvider(BaseModelProvider):
                 self._invoke_converse, model, system_prompt, messages, tools, self.enable_prompt_cache
             )
         except ClientError as exc:
+            err_code = str(exc.response.get("Error", {}).get("Code", ""))
             err_msg = str(exc)
-            # Graceful fallback if the chosen Bedrock model/region does not support cachePoint
-            if self.enable_prompt_cache and "cachepoint" in err_msg.lower():
+            # Graceful fallback if the chosen Bedrock model/region rejects cachePoint
+            if self.enable_prompt_cache and (
+                "cachepoint" in err_msg.lower() or err_code == "ValidationException"
+            ):
                 self.enable_prompt_cache = False
                 data = await asyncio.to_thread(
                     self._invoke_converse, model, system_prompt, messages, tools, False

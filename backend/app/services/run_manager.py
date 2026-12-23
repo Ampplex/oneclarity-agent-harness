@@ -113,7 +113,12 @@ class RunManager:
     ) -> DockerSandboxBackend:
         cfg = SandboxConfig(image=self.sandbox_image)
         if existing_container_id:
-            return DockerSandboxBackend(existing_container_id=existing_container_id, config=cfg)
+            return DockerSandboxBackend(
+                workspace_volume=self.workspace_volume,
+                workspace_subpath=subpath,
+                existing_container_id=existing_container_id,
+                config=cfg,
+            )
         if self.workspace_volume and subpath:
             return DockerSandboxBackend(
                 workspace_volume=self.workspace_volume,
@@ -211,7 +216,8 @@ class RunManager:
         if not row or not row.get("container_id"):
             raise ValueError(f"Run '{run_id}' cannot be resumed (missing run or container_id).")
 
-        sandbox = self._make_sandbox(existing_container_id=row["container_id"])
+        subpath = f"run_{run_id}" if self.workspace_volume else None
+        sandbox = self._make_sandbox(subpath=subpath, existing_container_id=row["container_id"])
         await sandbox.start()
         provider = create_provider(row["provider"])
         loop = AgentLoop(
@@ -269,7 +275,8 @@ class RunManager:
         row = await self.store.get_run(run_id)
         if row and row.get("container_id"):
             try:
-                sandbox = self._make_sandbox(existing_container_id=row["container_id"])
+                subpath = f"run_{run_id}" if self.workspace_volume else None
+                sandbox = self._make_sandbox(subpath=subpath, existing_container_id=row["container_id"])
                 await sandbox.start()
                 return await sandbox.git_diff()
             except Exception:

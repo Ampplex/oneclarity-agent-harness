@@ -188,5 +188,5 @@ class DockerSandboxBackend(SandboxBackend):
         return False, res.output
 
     async def git_diff(self) -> str:
-        res = await self.exec_command("git diff", timeout_sec=10)
+        res = await self.exec_command("git -c safe.directory='*' diff", timeout_sec=10)
         return res.output if res.exit_code == 0 else ""
