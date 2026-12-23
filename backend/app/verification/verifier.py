@@ -13,13 +13,21 @@ class VerificationResult:
 
 
 class Verifier:
-    def __init__(self, test_command: str | None = None, timeout_sec: int = 60) -> None:
+    def __init__(
+        self,
+        test_command: str | None = None,
+        timeout_sec: int = 60,
+        auto_detect: bool = True,
+    ) -> None:
         self.test_command = test_command
         self.timeout_sec = timeout_sec
+        self.auto_detect = auto_detect
 
     async def _detect_command(self, sandbox: SandboxBackend) -> str | None:
         if self.test_command:
             return self.test_command
+        if not self.auto_detect:
+            return None
 
         # Lightweight auto-detection for Python / Node repos
         py_check = await sandbox.exec_command(
