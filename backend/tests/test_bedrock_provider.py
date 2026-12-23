@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import pytest
+
+from app.config import compute_cost_usd
+from app.models.anthropic_provider import AnthropicProvider
+from app.models.base import TokenUsage
+from app.models.bedrock_provider import BedrockProvider
+
+
+def test_bedrock_and_anthropic_merge_adjacent_user_messages():
+    msgs = [
+        {"role": "user", "content": "Original task"},
+        {"role": "user", "content": "[COMPACTED EARLIER HISTORY]"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "t1", "name": "read_file", "arguments": {"path": "a.py"}}],
+        },
+        {"role": "tool", "tool_call_id": "t1", "name": "read_file", "content": "1: ok"},
+        {"role": "user", "content": "Verification failed."},
+    ]
+
+    br_msgs = BedrockProvider._format_messages(msgs)
+    assert [m["role"] for m in br_msgs] == ["user", "assistant", "user"]
+    assert len(br_msgs[0]["content"]) == 2
+    assert "toolResult" in br_msgs[2]["content"][0]
+    assert "text" in br_msgs[2]["content"][1]
+
+    an_msgs = AnthropicProvider._format_messages(msgs)
+    assert [m["role"] for m in an_msgs] == ["user", "assistant", "user"]
+    assert len(an_msgs[0]["content"]) == 2
+    assert an_msgs[2]["content"][0]["type"] == "tool_result"
+    assert an_msgs[2]["content"][1]["type"] == "text"
+
+    tools = [{"name": "read_file", "description": "Read a file.", "parameters": {"type": "object"}}]
+    br_tools = BedrockProvider._format_tools(tools, with_cache=True)
+    assert br_tools["tools"][-1] == {"cachePoint": {"type": "default"}}
+
+
+def test_bedrock_cross_region_pricing_lookup():
+    usage = TokenUsage(input_tokens=1_000_000, cached_tokens=1_000_000, output_tokens=1_000_000)
+    haiku_cost = compute_cost_usd("us.anthropic.claude-haiku-4-5-20251001-v1:0", usage)
+    sonnet_cost = compute_cost_usd("global.anthropic.claude-sonnet-4-5-20250929-v1:0", usage)
+    assert haiku_cost == pytest.approx(1.00 + 0.10 + 5.00)
+    assert sonnet_cost == pytest.approx(3.00 + 0.30 + 15.00)
+
+
+@pytest.mark.parametrize("key_env", ["BEDROCK_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"])
+@pytest.mark.asyncio
+async def test_bedrock_provider_uses_api_key_as_bearer_token(monkeypatch, key_env: str):
+    monkeypatch.delenv("BEDROCK_API_KEY", raising=False)
+    monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    monkeypatch.setenv(key_env, "test-bedrock-key")
+    request: dict[str, object] = {}
+
+    class FakeResponse:
+        is_error = False
+
+        def json(self):
+            return {
+                "output": {"message": {"content": [{"text": "hello"}]}},
+                "usage": {"inputTokens": 2, "outputTokens": 1},
+                "stopReason": "end_turn",
+            }
+
+    def fake_post(url, *, headers, json, timeout):
+        request.update(url=url, headers=headers, json=json, timeout=timeout)
+        return FakeResponse()
+
+    monkeypatch.setattr("app.models.bedrock_provider.httpx.post", fake_post)
+    provider = BedrockProvider(enable_prompt_cache=False)
+    result = await provider.generate(
+        messages=[{"role": "user", "content": "Hi"}],
+        tools=[],
+        model="anthropic.claude-haiku-4-5-20251001-v1:0",
+        system_prompt="Be helpful.",
+    )
+
+    assert provider.region_name == "us-west-2"
+    assert request["headers"]["Authorization"] == "Bearer test-bedrock-key"
+    assert request["url"] == (
+        "https://bedrock-runtime.us-west-2.amazonaws.com/"
+        "model/anthropic.claude-haiku-4-5-20251001-v1%3A0/converse"
+    )
+    assert "modelId" not in request["json"]
+    assert result.text == "hello"
+    assert result.usage.input_tokens == 2
+    assert result.usage.output_tokens == 1
+
+
+@pytest.mark.asyncio
+async def test_bedrock_api_key_retries_without_rejected_cache_point(monkeypatch):
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key")
+    requests: list[dict[str, object]] = []
+
+    class FakeResponse:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self.is_error = status_code >= 400
+            self.payload = payload
+            self.text = str(payload)
+
+        def json(self):
+            return self.payload
+
+    responses = [
+        FakeResponse(403, {"message": "The request did not allow prompt caching."}),
+        FakeResponse(
+            200,
+            {
+                "output": {"message": {"content": [{"text": "hello"}]}},
+                "usage": {},
+                "stopReason": "end_turn",
+            },
+        ),
+    ]
+
+    def fake_post(url, *, headers, json, timeout):
+        requests.append(json)
+        return responses.pop(0)
+
+    monkeypatch.setattr("app.models.bedrock_provider.httpx.post", fake_post)
+    provider = BedrockProvider()
+    result = await provider.generate(
+        messages=[{"role": "user", "content": "Hi"}],
+        tools=[],
+        model="anthropic.claude-haiku-4-5-20251001-v1:0",
+        system_prompt="Be helpful.",
+    )
+
+    assert len(requests) == 2
+    assert any("cachePoint" in block for block in requests[0]["system"])
+    assert all("cachePoint" not in block for block in requests[1]["system"])
+    assert provider.enable_prompt_cache is False
+    assert result.text == "hello"
+
+
+def test_bedrock_aws_iam_sentinel_uses_boto3_credentials(monkeypatch):
+    monkeypatch.setenv("BEDROCK_API_KEY", "aws-iam")
+    monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    client = object()
+    session_options: dict[str, object] = {}
+
+    class FakeSession:
+        def client(self, service_name: str):
+            assert service_name == "bedrock-runtime"
+            return client
+
+    def fake_session(**kwargs):
+        session_options.update(kwargs)
+        return FakeSession()
+
+    monkeypatch.setattr("app.models.bedrock_provider.boto3.Session", fake_session)
+    provider = BedrockProvider()
+
+    assert provider.bedrock_api_key is None
+    assert provider._client is client
+    assert session_options == {"region_name": "us-west-2"}

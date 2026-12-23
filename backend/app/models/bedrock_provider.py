@@ -3,8 +3,10 @@ import asyncio
 import os
 import time
 from typing import Any
+from urllib.parse import quote
 
 import boto3
+import httpx
 from botocore.exceptions import ClientError
 
 from app.models.base import BaseModelProvider, ModelResponse, TokenUsage, ToolCall
@@ -17,22 +19,37 @@ class BedrockProvider(BaseModelProvider):
         profile_name: str | None = None,
         max_tokens: int = 4096,
         enable_prompt_cache: bool = True,
+        bedrock_api_key: str | None = None,
     ) -> None:
         self.region_name = (
             region_name
             or os.environ.get("AWS_REGION")
             or os.environ.get("AWS_DEFAULT_REGION")
-            or "us-east-1"
+            or "us-west-2"
         )
         self.profile_name = profile_name or os.environ.get("AWS_PROFILE")
         self.max_tokens = max_tokens
         self.enable_prompt_cache = enable_prompt_cache
+        self.bedrock_api_key = next(
+            (
+                value.strip()
+                for value in (
+                    bedrock_api_key,
+                    os.environ.get("BEDROCK_API_KEY"),
+                    os.environ.get("AWS_BEARER_TOKEN_BEDROCK"),
+                )
+                if value and value.strip().lower() != "aws-iam"
+            ),
+            None,
+        )
 
-        session_kwargs: dict[str, Any] = {"region_name": self.region_name}
-        if self.profile_name:
-            session_kwargs["profile_name"] = self.profile_name
-        session = boto3.Session(**session_kwargs)
-        self._client = session.client("bedrock-runtime")
+        self._client = None
+        if not self.bedrock_api_key:
+            session_kwargs: dict[str, Any] = {"region_name": self.region_name}
+            if self.profile_name:
+                session_kwargs["profile_name"] = self.profile_name
+            session = boto3.Session(**session_kwargs)
+            self._client = session.client("bedrock-runtime")
 
     @staticmethod
     def _append_merged(out: list[dict[str, Any]], role: str, blocks: list[dict[str, Any]]) -> None:
@@ -129,7 +146,55 @@ class BedrockProvider(BaseModelProvider):
         if tools:
             kwargs["toolConfig"] = self._format_tools(tools, with_cache=with_cache)
 
+        if self.bedrock_api_key:
+            return self._invoke_with_api_key(model, kwargs)
+
+        if self._client is None:
+            raise RuntimeError("Bedrock client is not initialized.")
         return self._client.converse(**kwargs)
+
+    def _invoke_with_api_key(self, model: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        url = (
+            f"https://bedrock-runtime.{self.region_name}.amazonaws.com/"
+            f"model/{quote(model, safe='')}/converse"
+        )
+        response = httpx.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {self.bedrock_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={key: value for key, value in kwargs.items() if key != "modelId"},
+            timeout=120.0,
+        )
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+
+        if response.is_error:
+            details = data.get("Error", data) if isinstance(data, dict) else {}
+            error_code = str(
+                details.get("code")
+                or details.get("Code")
+                or details.get("__type")
+                or f"HTTP{response.status_code}"
+            )
+            error_code = error_code.rsplit("#", 1)[-1].rsplit(":", 1)[-1]
+            error_message = str(
+                details.get("message")
+                or details.get("Message")
+                or response.text
+                or f"Bedrock returned HTTP {response.status_code}."
+            )
+            raise ClientError(
+                {"Error": {"Code": error_code, "Message": error_message}},
+                "Converse",
+            )
+
+        if not isinstance(data, dict):
+            raise ValueError("Bedrock Converse returned a non-JSON response.")
+        return data
 
     async def generate(
         self,
@@ -148,7 +213,11 @@ class BedrockProvider(BaseModelProvider):
             err_msg = str(exc)
             # Graceful fallback if the chosen Bedrock model/region rejects cachePoint
             if self.enable_prompt_cache and (
-                "cachepoint" in err_msg.lower() or err_code == "ValidationException"
+                any(
+                    phrase in err_msg.lower()
+                    for phrase in ("cachepoint", "cache point", "prompt cach")
+                )
+                or err_code == "ValidationException"
             ):
                 self.enable_prompt_cache = False
                 data = await asyncio.to_thread(
