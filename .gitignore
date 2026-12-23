@@ -8,6 +8,7 @@ __pycache__/
 *.db-shm
 .DS_Store
 jobs/
+workspaces/
 frontend/node_modules/
 frontend/dist/
 .env

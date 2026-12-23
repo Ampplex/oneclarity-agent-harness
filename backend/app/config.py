@@ -41,3 +41,21 @@ def compute_cost_usd(model: str, usage: TokenUsage) -> float:
         + (usage.cached_tokens * pricing.cached_input_per_m)
         + (usage.output_tokens * pricing.output_per_m)
     ) / 1_000_000.0
+
+
+def estimate_max_cost_usd(model: str, max_steps: int, max_cost_usd: float) -> dict[str, float]:
+    """Estimate worst-case run cost assuming typical context growth and compare against user cap."""
+    pricing = resolve_pricing(model)
+    # Conservative heuristic: ~1.5k uncached + ~6k cached + ~400 output tokens per step
+    per_step = (
+        (1_500 * pricing.input_per_m)
+        + (6_000 * pricing.cached_input_per_m)
+        + (400 * pricing.output_per_m)
+    ) / 1_000_000.0
+    projected = round(per_step * max_steps, 4)
+    return {
+        "estimated_step_cost_usd": round(per_step, 5),
+        "projected_steps_cost_usd": projected,
+        "effective_max_cost_usd": round(min(projected, max_cost_usd) if max_cost_usd > 0 else projected, 4),
+        "hard_cap_usd": round(max_cost_usd, 4),
+    }

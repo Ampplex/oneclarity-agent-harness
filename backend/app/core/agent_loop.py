@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import copy
 import json
 import time
 import uuid
@@ -11,7 +12,7 @@ from app.context.manager import ContextManager
 from app.core.budget import BudgetManager
 from app.core.permissions import PermissionPolicy
 from app.models.base import BaseModelProvider
-from app.persistence.db import TraceStore
+from app.persistence.db import TraceStore, utc_now
 from app.tools.registry import ToolRegistry
 from app.verification.verifier import Verifier
 
@@ -56,6 +57,7 @@ class AgentLoop:
         approval_poll_interval: float = 0.2,
         approval_timeout_sec: float = 300.0,
         on_step_committed: Callable[[int], Awaitable[None]] | None = None,
+        on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.provider = provider
         self.tools = tools
@@ -72,6 +74,66 @@ class AgentLoop:
         self.approval_poll_interval = approval_poll_interval
         self.approval_timeout_sec = approval_timeout_sec
         self.on_step_committed = on_step_committed
+        self.on_event = on_event
+
+    async def _emit_event(
+        self,
+        run_id: str,
+        step_number: int,
+        event_type: str,
+        payload: dict[str, Any],
+        input_tokens: int = 0,
+        cached_tokens: int = 0,
+        output_tokens: int = 0,
+        cost_usd: float = 0.0,
+        latency_ms: int = 0,
+    ) -> int:
+        event_id = await self.store.append_event(
+            run_id=run_id,
+            step_number=step_number,
+            event_type=event_type,
+            payload=payload,
+            input_tokens=input_tokens,
+            cached_tokens=cached_tokens,
+            output_tokens=output_tokens,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+        )
+        if self.on_event is not None:
+            await self.on_event(
+                {
+                    "event_id": event_id,
+                    "run_id": run_id,
+                    "step_number": step_number,
+                    "event_type": event_type,
+                    "payload_json": json.dumps(payload),
+                    "input_tokens": input_tokens,
+                    "cached_tokens": cached_tokens,
+                    "output_tokens": output_tokens,
+                    "cost_usd": cost_usd,
+                    "latency_ms": latency_ms,
+                    "created_at": utc_now(),
+                }
+            )
+        return event_id
+
+    async def _sync_live_controls(self, run_id: str, budget: BudgetManager) -> tuple[bool, str]:
+        """Re-read live pause/stop state and updated budget limits from SQLite."""
+        while True:
+            row = await self.store.get_run(run_id)
+            if not row:
+                return True, "Run record deleted."
+            budget.max_steps = int(row["max_steps"])
+            budget.max_cost_usd = float(row["max_cost_usd"])
+            budget.max_seconds = int(row["max_seconds"])
+
+            status = row["status"]
+            if status in ("STOP_REQUESTED", "STOPPED_USER"):
+                return True, "Stopped by user."
+            if status == "PAUSED":
+                await asyncio.sleep(0.25)
+                continue
+            return False, ""
 
     async def _await_permission(
         self,
@@ -90,7 +152,7 @@ class AgentLoop:
             arguments=arguments,
             reason=reason,
         )
-        await self.store.append_event(
+        await self._emit_event(
             run_id=run_id,
             step_number=step,
             event_type="approval_req",
@@ -105,10 +167,25 @@ class AgentLoop:
 
         deadline = time.monotonic() + self.approval_timeout_sec
         while time.monotonic() < deadline:
+            run_row = await self.store.get_run(run_id)
+            if run_row and run_row["status"] in ("STOP_REQUESTED", "STOPPED_USER"):
+                await self.store.decide_approval(approval_id, "rejected", note="Stopped by user.")
+                await self._emit_event(
+                    run_id=run_id,
+                    step_number=step,
+                    event_type="approval_res",
+                    payload={
+                        "approval_id": approval_id,
+                        "decision": "rejected",
+                        "note": "Stopped by user.",
+                    },
+                )
+                return False, "Stopped by user."
+
             row = await self.store.get_approval(approval_id)
             if row and row["decision"] in ("approved", "rejected"):
                 approved = row["decision"] == "approved"
-                await self.store.append_event(
+                await self._emit_event(
                     run_id=run_id,
                     step_number=step,
                     event_type="approval_res",
@@ -123,7 +200,7 @@ class AgentLoop:
             await asyncio.sleep(self.approval_poll_interval)
 
         await self.store.decide_approval(approval_id, "rejected", note="Approval timed out.")
-        await self.store.append_event(
+        await self._emit_event(
             run_id=run_id,
             step_number=step,
             event_type="approval_res",
@@ -151,7 +228,7 @@ class AgentLoop:
         total_cached_tokens: int,
         total_output_tokens: int,
     ) -> RunSummary:
-        await self.store.append_event(
+        await self._emit_event(
             run_id=run_id,
             step_number=step,
             event_type="status_change",
@@ -179,22 +256,23 @@ class AgentLoop:
             output_tokens=total_output_tokens,
         )
 
-    async def run(self, task: str, run_id: str | None = None) -> RunSummary:
+    async def run(self, task: str, run_id: str | None = None, create_record: bool = True) -> RunSummary:
         run_id = run_id or str(uuid.uuid4())
         await self.store.init()
-        await self.store.create_run(
-            run_id=run_id,
-            task=task,
-            repo_path=str(self.tools.repo_root),
-            provider=self.provider_name,
-            model=self.model,
-            test_command=self.verifier.test_command,
-            max_steps=self.max_steps,
-            max_cost_usd=self.max_cost_usd,
-            max_seconds=self.max_seconds,
-            permission_mode=self.permission_policy.mode,
-            container_id=self.tools.sandbox.container_id,
-        )
+        if create_record:
+            await self.store.create_run(
+                run_id=run_id,
+                task=task,
+                repo_path=str(self.tools.repo_root),
+                provider=self.provider_name,
+                model=self.model,
+                test_command=self.verifier.test_command,
+                max_steps=self.max_steps,
+                max_cost_usd=self.max_cost_usd,
+                max_seconds=self.max_seconds,
+                permission_mode=self.permission_policy.mode,
+                container_id=self.tools.sandbox.container_id,
+            )
 
         budget = BudgetManager(
             max_steps=self.max_steps,
@@ -231,7 +309,6 @@ class AgentLoop:
         compactions = int(checkpoint["compaction_cursor"]) if checkpoint else 0
         action_hashes = json.loads(checkpoint["action_hashes_json"]) if checkpoint else []
 
-        # Rehydrate cumulative counters from persisted events
         prior_events = await self.store.get_events(run_id)
         prior_tool_calls = sum(
             1
@@ -256,7 +333,7 @@ class AgentLoop:
             await self.store.set_container_id(run_id, self.tools.sandbox.container_id)
 
         await self.store.update_status(run_id, "RUNNING")
-        await self.store.append_event(
+        await self._emit_event(
             run_id=run_id,
             step_number=start_step,
             event_type="status_change",
@@ -290,6 +367,23 @@ class AgentLoop:
         step = start_step
 
         while True:
+            stopped, stop_reason = await self._sync_live_controls(run_id, budget)
+            if stopped:
+                return await self._finish(
+                    run_id,
+                    step,
+                    "STOPPED_USER",
+                    stop_reason,
+                    stop_reason,
+                    tool_calls_executed,
+                    budget,
+                    messages,
+                    compactions,
+                    total_input_tokens,
+                    total_cached_tokens,
+                    total_output_tokens,
+                )
+
             limit_check = budget.check_limits()
             if limit_check.should_stop:
                 return await self._finish(
@@ -317,7 +411,7 @@ class AgentLoop:
             )
             if compaction is not None:
                 compactions += 1
-                await self.store.append_event(
+                await self._emit_event(
                     run_id=run_id,
                     step_number=step,
                     event_type="compaction",
@@ -329,6 +423,10 @@ class AgentLoop:
                     },
                 )
 
+            model_input_snapshot = {
+                "system_prompt": STATIC_SYSTEM_PROMPT,
+                "messages": copy.deepcopy(messages),
+            }
             response = await self.provider.generate(
                 messages=messages,
                 tools=tool_schemas,
@@ -342,11 +440,12 @@ class AgentLoop:
             total_cached_tokens += response.usage.cached_tokens
             total_output_tokens += response.usage.output_tokens
 
-            await self.store.append_event(
+            await self._emit_event(
                 run_id=run_id,
                 step_number=step,
                 event_type="model_call",
                 payload={
+                    "model_input": model_input_snapshot,
                     "text": response.text,
                     "tool_calls": [
                         {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
@@ -375,7 +474,7 @@ class AgentLoop:
             # Model claims done -> run independent verification gate before accepting COMPLETED
             if not response.tool_calls:
                 ver = await self.verifier.verify(self.tools.sandbox)
-                await self.store.append_event(
+                await self._emit_event(
                     run_id=run_id,
                     step_number=step,
                     event_type="verification",
@@ -403,7 +502,6 @@ class AgentLoop:
                         total_output_tokens,
                     )
 
-                # Block false "done" and feed verification failure back into the loop
                 ver_out, _ = self.context_manager.truncate_tool_output(ver.output)
                 messages.append(
                     {
@@ -421,9 +519,15 @@ class AgentLoop:
                     await self.on_step_committed(step)
                 continue
 
-            # Execute requested tools + repeated-action loop guard + permission gate
+            # Execute requested tools + live controls + repeated-action loop guard + permission gate
             loop_stop = None
+            user_stop_reason: str | None = None
             for tc in response.tool_calls:
+                stopped, stop_reason = await self._sync_live_controls(run_id, budget)
+                if stopped:
+                    user_stop_reason = stop_reason
+                    break
+
                 action_check = budget.record_action(tc.name, tc.arguments)
                 if action_check.should_stop:
                     loop_stop = action_check
@@ -436,12 +540,15 @@ class AgentLoop:
                             run_id, step, tc.name, tc.arguments, risk.reason
                         )
                         if not approved:
+                            if note == "Stopped by user.":
+                                user_stop_reason = note
+                                break
                             rejection_msg = (
                                 f"Permission REJECTED by user for {tc.name} ({risk.reason}). "
                                 f"{('Note: ' + note + ' ') if note else ''}"
                                 "The command was NOT executed. Adapt your approach safely without this action."
                             )
-                            await self.store.append_event(
+                            await self._emit_event(
                                 run_id=run_id,
                                 step_number=step,
                                 event_type="tool_result",
@@ -463,7 +570,7 @@ class AgentLoop:
                             )
                             continue
                     else:
-                        await self.store.append_event(
+                        await self._emit_event(
                             run_id=run_id,
                             step_number=step,
                             event_type="approval_res",
@@ -477,8 +584,7 @@ class AgentLoop:
                 result = await self.tools.execute(tc.name, tc.arguments)
                 tool_calls_executed += 1
 
-                # Save full raw output to SQLite; put truncated output in LLM context
-                await self.store.append_event(
+                await self._emit_event(
                     run_id=run_id,
                     step_number=step,
                     event_type="tool_result",
@@ -490,6 +596,19 @@ class AgentLoop:
                     },
                 )
 
+                if tc.name in ("edit_file", "write_file", "run_command") and result.ok:
+                    try:
+                        diff_text = await self.tools.sandbox.git_diff()
+                        if diff_text is not None:
+                            await self._emit_event(
+                                run_id=run_id,
+                                step_number=step,
+                                event_type="diff_update",
+                                payload={"diff": diff_text},
+                            )
+                    except Exception:
+                        pass
+
                 clipped_out, _ = self.context_manager.truncate_tool_output(result.output)
                 messages.append(
                     {
@@ -498,6 +617,22 @@ class AgentLoop:
                         "name": tc.name,
                         "content": clipped_out,
                     }
+                )
+
+            if user_stop_reason is not None:
+                return await self._finish(
+                    run_id,
+                    step,
+                    "STOPPED_USER",
+                    user_stop_reason,
+                    user_stop_reason,
+                    tool_calls_executed,
+                    budget,
+                    messages,
+                    compactions,
+                    total_input_tokens,
+                    total_cached_tokens,
+                    total_output_tokens,
                 )
 
             if loop_stop is not None:

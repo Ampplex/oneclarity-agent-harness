@@ -1,0 +1,450 @@
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { api, formatCost } from '../api'
+import type { AppConfig, CostEstimate } from '../types'
+
+interface FieldErrors {
+  task?: string
+  repo_path?: string
+  model?: string
+  max_steps?: string
+  max_cost_usd?: string
+  max_seconds?: string
+}
+
+export function NewRun() {
+  const navigate = useNavigate()
+  const formRef = useRef<HTMLFormElement>(null)
+
+  const [config, setConfig] = useState<AppConfig | null>(null)
+  const [task, setTask] = useState('')
+  const [repoPath, setRepoPath] = useState('')
+  const [provider, setProvider] = useState('bedrock')
+  const [model, setModel] = useState('')
+  const [testCommand, setTestCommand] = useState('')
+  const [maxSteps, setMaxSteps] = useState('25')
+  const [maxCostUsd, setMaxCostUsd] = useState('0.50')
+  const [maxSeconds, setMaxSeconds] = useState('300')
+  const [permissionMode, setPermissionMode] = useState<'interactive' | 'autonomous'>('interactive')
+
+  const [estimate, setEstimate] = useState<CostEstimate | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  const [serverError, setServerError] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    api
+      .getConfig()
+      .then((cfg) => {
+        setConfig(cfg)
+        const initialProvider = cfg.providers.includes('bedrock') ? 'bedrock' : cfg.providers[0]
+        setProvider(initialProvider)
+        const suggested = cfg.suggested_models[initialProvider]
+        if (suggested?.length) setModel(suggested[0])
+      })
+      .catch((err) => {
+        setServerError(err instanceof Error ? err.message : 'Failed to load harness config.')
+      })
+  }, [])
+
+  useEffect(() => {
+    const stepsNum = Number(maxSteps)
+    const costNum = Number(maxCostUsd)
+    if (!model.trim() || !Number.isFinite(stepsNum) || stepsNum < 1 || !Number.isFinite(costNum) || costNum <= 0) {
+      setEstimate(null)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      api
+        .estimateCost({ model: model.trim(), max_steps: Math.round(stepsNum), max_cost_usd: costNum })
+        .then(setEstimate)
+        .catch(() => setEstimate(null))
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [model, maxSteps, maxCostUsd])
+
+  const handleProviderChange = (next: string) => {
+    setProvider(next)
+    const suggested = config?.suggested_models[next]
+    if (suggested?.length) {
+      setModel(suggested[0])
+    }
+  }
+
+  const applyDemoRepo = () => {
+    const demo = config?.demo_repos[0]
+    if (!demo) return
+    setRepoPath(demo.path)
+    setTask(demo.default_task)
+    setTestCommand(demo.default_test_command)
+    setFieldErrors({})
+    setServerError(null)
+  }
+
+  const validate = (): FieldErrors => {
+    const errs: FieldErrors = {}
+    if (!task.trim()) errs.task = 'Enter a task description explaining what the agent should solve.'
+    if (!repoPath.trim()) errs.repo_path = 'Enter an absolute path to a local repository directory.'
+    if (!model.trim()) errs.model = 'Enter a model identifier for the selected provider.'
+
+    const steps = Number(maxSteps)
+    if (!Number.isInteger(steps) || steps < 1 || steps > 500) {
+      errs.max_steps = 'Enter a whole number of steps between 1 and 500.'
+    }
+    const cost = Number(maxCostUsd)
+    if (!Number.isFinite(cost) || cost <= 0 || cost > 100) {
+      errs.max_cost_usd = 'Enter a positive USD cap up to $100.'
+    }
+    const secs = Number(maxSeconds)
+    if (!Number.isInteger(secs) || secs < 5 || secs > 7200) {
+      errs.max_seconds = 'Enter a wall-clock timeout between 5 and 7200 seconds.'
+    }
+    return errs
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setServerError(null)
+    const errs = validate()
+    setFieldErrors(errs)
+    const firstKey = Object.keys(errs)[0] as keyof FieldErrors | undefined
+    if (firstKey) {
+      const target = formRef.current?.querySelector<HTMLElement>(`[name="${firstKey}"]`)
+      target?.focus()
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const res = await api.createRun({
+        task: task.trim(),
+        repo_path: repoPath.trim(),
+        provider,
+        model: model.trim(),
+        test_command: testCommand.trim() || null,
+        max_steps: Number(maxSteps),
+        max_cost_usd: Number(maxCostUsd),
+        max_seconds: Number(maxSeconds),
+        permission_mode: permissionMode,
+      })
+      navigate(`/runs/${res.run_id}`)
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : 'Failed to start run.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const suggestedModels = config?.suggested_models[provider] ?? []
+
+  return (
+    <div className="mx-auto max-w-4xl space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-100">New Agent Run</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Launch an isolated Docker sandbox run against a repository with explicit cost, step, and time budgets.
+          </p>
+        </div>
+        {config?.demo_repos?.[0] && (
+          <button
+            type="button"
+            onClick={applyDemoRepo}
+            className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20"
+          >
+            Load Demo Repo ({config.demo_repos[0].label})
+          </button>
+        )}
+      </div>
+
+      {serverError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-sm text-rose-200"
+        >
+          <strong className="font-semibold">Error:</strong> {serverError}
+        </div>
+      )}
+
+      <form ref={formRef} noValidate onSubmit={handleSubmit} className="grid gap-6 lg:grid-cols-3">
+        <div className="space-y-5 rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-2">
+          <div>
+            <label htmlFor="task" className="block text-sm font-medium text-slate-200">
+              Task
+            </label>
+            <p id="task-hint" className="mt-0.5 text-xs text-slate-400">
+              Describe the bug or change in plain English. The original repository is copied before editing.
+            </p>
+            <textarea
+              id="task"
+              name="task"
+              rows={4}
+              required
+              aria-invalid={Boolean(fieldErrors.task)}
+              aria-describedby={fieldErrors.task ? 'task-hint task-error' : 'task-hint'}
+              value={task}
+              onChange={(e) => setTask(e.target.value)}
+              placeholder="The CSV export drops the last row. Find the bug, fix it, and verify with pytest."
+              className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+            />
+            {fieldErrors.task && (
+              <p id="task-error" className="mt-1 text-xs text-rose-300">
+                Error: {fieldErrors.task}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="repo_path" className="block text-sm font-medium text-slate-200">
+              Repository path
+            </label>
+            <p id="repo-hint" className="mt-0.5 text-xs text-slate-400">
+              Absolute path visible to the harness backend (e.g. /demo_repos/seeded_repo inside Docker Compose).
+            </p>
+            <input
+              id="repo_path"
+              name="repo_path"
+              type="text"
+              required
+              aria-invalid={Boolean(fieldErrors.repo_path)}
+              aria-describedby={fieldErrors.repo_path ? 'repo-hint repo-error' : 'repo-hint'}
+              value={repoPath}
+              onChange={(e) => setRepoPath(e.target.value)}
+              placeholder="/path/to/repository"
+              className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+            />
+            {fieldErrors.repo_path && (
+              <p id="repo-error" className="mt-1 text-xs text-rose-300">
+                Error: {fieldErrors.repo_path}
+              </p>
+            )}
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="provider" className="block text-sm font-medium text-slate-200">
+                Provider
+              </label>
+              <select
+                id="provider"
+                name="provider"
+                value={provider}
+                onChange={(e) => handleProviderChange(e.target.value)}
+                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+              >
+                {(config?.providers ?? ['bedrock', 'anthropic', 'openai', 'mock']).map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="model" className="block text-sm font-medium text-slate-200">
+                Model
+              </label>
+              <input
+                id="model"
+                name="model"
+                type="text"
+                list="model-suggestions"
+                required
+                aria-invalid={Boolean(fieldErrors.model)}
+                aria-describedby={fieldErrors.model ? 'model-error' : undefined}
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="Model ID"
+                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              />
+              <datalist id="model-suggestions">
+                {suggestedModels.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+              {fieldErrors.model && (
+                <p id="model-error" className="mt-1 text-xs text-rose-300">
+                  Error: {fieldErrors.model}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="test_command" className="block text-sm font-medium text-slate-200">
+                Verification command <span className="text-slate-500">(optional)</span>
+              </label>
+              <p id="test-hint" className="mt-0.5 text-xs text-slate-400">
+                Leave blank to auto-detect pytest or npm test.
+              </p>
+              <input
+                id="test_command"
+                name="test_command"
+                type="text"
+                aria-describedby="test-hint"
+                value={testCommand}
+                onChange={(e) => setTestCommand(e.target.value)}
+                placeholder="pytest -q"
+                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="permission_mode" className="block text-sm font-medium text-slate-200">
+                Permission mode
+              </label>
+              <p id="perm-hint" className="mt-0.5 text-xs text-slate-400">
+                Interactive pauses risky commands for approval.
+              </p>
+              <select
+                id="permission_mode"
+                name="permission_mode"
+                aria-describedby="perm-hint"
+                value={permissionMode}
+                onChange={(e) => setPermissionMode(e.target.value as 'interactive' | 'autonomous')}
+                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+              >
+                <option value="interactive">interactive (ask before risky commands)</option>
+                <option value="autonomous">autonomous (auto-allow with audit log)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div>
+              <label htmlFor="max_steps" className="block text-sm font-medium text-slate-200">
+                Max steps
+              </label>
+              <input
+                id="max_steps"
+                name="max_steps"
+                type="number"
+                min={1}
+                max={500}
+                step={1}
+                required
+                aria-invalid={Boolean(fieldErrors.max_steps)}
+                aria-describedby={fieldErrors.max_steps ? 'steps-error' : undefined}
+                value={maxSteps}
+                onChange={(e) => setMaxSteps(e.target.value)}
+                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+              />
+              {fieldErrors.max_steps && (
+                <p id="steps-error" className="mt-1 text-xs text-rose-300">
+                  Error: {fieldErrors.max_steps}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="max_cost_usd" className="block text-sm font-medium text-slate-200">
+                Max cost (USD)
+              </label>
+              <input
+                id="max_cost_usd"
+                name="max_cost_usd"
+                type="number"
+                min={0.01}
+                max={100}
+                step={0.01}
+                required
+                aria-invalid={Boolean(fieldErrors.max_cost_usd)}
+                aria-describedby={fieldErrors.max_cost_usd ? 'cost-error' : undefined}
+                value={maxCostUsd}
+                onChange={(e) => setMaxCostUsd(e.target.value)}
+                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+              />
+              {fieldErrors.max_cost_usd && (
+                <p id="cost-error" className="mt-1 text-xs text-rose-300">
+                  Error: {fieldErrors.max_cost_usd}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="max_seconds" className="block text-sm font-medium text-slate-200">
+                Max time (sec)
+              </label>
+              <input
+                id="max_seconds"
+                name="max_seconds"
+                type="number"
+                min={5}
+                max={7200}
+                step={5}
+                required
+                aria-invalid={Boolean(fieldErrors.max_seconds)}
+                aria-describedby={fieldErrors.max_seconds ? 'secs-error' : undefined}
+                value={maxSeconds}
+                onChange={(e) => setMaxSeconds(e.target.value)}
+                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+              />
+              {fieldErrors.max_seconds && (
+                <p id="secs-error" className="mt-1 text-xs text-rose-300">
+                  Error: {fieldErrors.max_seconds}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-3 border-t border-slate-800 pt-4">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-sky-500 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {submitting ? 'Starting Sandbox...' : 'Run Agent'}
+            </button>
+          </div>
+        </div>
+
+        <aside className="space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+            <h2 className="text-sm font-semibold text-slate-100">Estimated Maximum Cost</h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Projected from model token rates assuming ~1.5k uncached, ~6k cached, and ~400 output tokens per step.
+            </p>
+
+            <div className="mt-4 space-y-3 border-t border-slate-800 pt-4 text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Effective max</span>
+                <span className="font-mono text-lg font-semibold text-emerald-300">
+                  {estimate ? formatCost(estimate.effective_max_cost_usd, 4) : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-400">Est. cost / step</span>
+                <span className="font-mono text-slate-200">
+                  {estimate ? formatCost(estimate.estimated_step_cost_usd, 5) : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-400">Projected for {maxSteps || 0} steps</span>
+                <span className="font-mono text-slate-200">
+                  {estimate ? formatCost(estimate.projected_steps_cost_usd, 4) : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-400">Hard USD cap</span>
+                <span className="font-mono text-slate-200">
+                  {estimate ? formatCost(estimate.hard_cap_usd, 4) : '—'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 text-xs leading-5 text-slate-400">
+            <h3 className="font-medium text-slate-200">Safety defaults</h3>
+            <ul className="mt-2 list-disc space-y-1 pl-4">
+              <li>Network disabled inside the Docker sandbox.</li>
+              <li>CPU, memory, PID, and per-command timeouts enforced.</li>
+              <li>Verification runs before claiming completion.</li>
+              <li>Every step persists to SQLite WAL so refresh never loses state.</li>
+            </ul>
+          </div>
+        </aside>
+      </form>
+    </div>
+  )
+}

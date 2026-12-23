@@ -14,15 +14,33 @@ services:
       - "8000:8000"
     environment:
       - HARNESS_WORKSPACE_VOLUME=oneclarity_workspaces
+      - HARNESS_WORKSPACES_ROOT=/workspace
       - HARNESS_DB_PATH=/data/harness.db
       - SANDBOX_IMAGE=oneclarity-sandbox:latest
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
+      - AWS_REGION=${AWS_REGION:-us-west-2}
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-west-2}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - oneclarity_workspaces:/workspace
       - harness_data:/data
+      - ./backend/tests/fixtures/seeded_repo:/demo_repos/seeded_repo:ro
     depends_on:
       sandbox-image:
         condition: service_completed_successfully
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
 
 volumes:
   oneclarity_workspaces:

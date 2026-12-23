@@ -66,6 +66,25 @@ CREATE TABLE IF NOT EXISTS approvals (
     decided_at TEXT,
     FOREIGN KEY(run_id) REFERENCES runs(run_id)
 );
+
+CREATE TABLE IF NOT EXISTS benchmark_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id TEXT NOT NULL,
+    harness_name TEXT NOT NULL,
+    model TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    trial_num INTEGER NOT NULL DEFAULT 1,
+    passed INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    steps INTEGER NOT NULL DEFAULT 0,
+    duration_sec REAL NOT NULL DEFAULT 0.0,
+    failure_cause TEXT NOT NULL DEFAULT 'none',
+    trace_run_id TEXT,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -314,3 +333,70 @@ class TraceStore:
                 params = ()
             async with db.execute(query, params) as cur:
                 return [dict(row) for row in await cur.fetchall()]
+
+    async def list_runs(self, limit: int = 50) -> list[dict[str, Any]]:
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ) as cur:
+                return [dict(r) for r in await cur.fetchall()]
+
+    async def list_recoverable_runs(self) -> list[dict[str, Any]]:
+        """Runs interrupted mid-flight by a crash or SIGKILL."""
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT * FROM runs WHERE status IN ('RUNNING', 'WAITING_APPROVAL', 'PAUSED') ORDER BY created_at ASC"
+            ) as cur:
+                return [dict(r) for r in await cur.fetchall()]
+
+    async def get_events_after(self, run_id: str, after_event_id: int = 0) -> list[dict[str, Any]]:
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT * FROM events WHERE run_id = ? AND event_id > ? ORDER BY event_id ASC",
+                (run_id, after_event_id),
+            ) as cur:
+                return [dict(r) for r in await cur.fetchall()]
+
+    async def update_budget(
+        self,
+        run_id: str,
+        max_steps: int | None = None,
+        max_cost_usd: float | None = None,
+        max_seconds: int | None = None,
+    ) -> dict[str, Any] | None:
+        fields: list[str] = []
+        values: list[Any] = []
+        if max_steps is not None:
+            fields.append("max_steps = ?")
+            values.append(int(max_steps))
+        if max_cost_usd is not None:
+            fields.append("max_cost_usd = ?")
+            values.append(float(max_cost_usd))
+        if max_seconds is not None:
+            fields.append("max_seconds = ?")
+            values.append(int(max_seconds))
+        if not fields:
+            return await self.get_run(run_id)
+
+        fields.append("updated_at = ?")
+        values.extend([utc_now(), run_id])
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("PRAGMA foreign_keys=ON;")
+            await db.execute(f"UPDATE runs SET {', '.join(fields)} WHERE run_id = ?", values)
+            await db.commit()
+        return await self.get_run(run_id)
+
+    async def list_benchmark_runs(self, batch_id: str | None = None) -> list[dict[str, Any]]:
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            if batch_id:
+                q = "SELECT * FROM benchmark_runs WHERE batch_id = ? ORDER BY task_id, harness_name, trial_num"
+                params: tuple[Any, ...] = (batch_id,)
+            else:
+                q = "SELECT * FROM benchmark_runs ORDER BY created_at DESC, task_id, harness_name"
+                params = ()
+            async with db.execute(q, params) as cur:
+                return [dict(r) for r in await cur.fetchall()]
