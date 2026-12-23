@@ -22,8 +22,19 @@ MODEL_PRICING: dict[str, ModelPricing] = {
 DEFAULT_PRICING = ModelPricing(input_per_m=2.00, cached_input_per_m=0.50, output_per_m=8.00)
 
 
+def resolve_pricing(model: str) -> ModelPricing:
+    if model in MODEL_PRICING:
+        return MODEL_PRICING[model]
+    lowered = model.lower()
+    # Match cross-region / dated Bedrock IDs such as us.anthropic.claude-haiku-4-5-20251001-v1:0
+    for key, pricing in MODEL_PRICING.items():
+        if key in lowered:
+            return pricing
+    return DEFAULT_PRICING
+
+
 def compute_cost_usd(model: str, usage: TokenUsage) -> float:
-    pricing = MODEL_PRICING.get(model, DEFAULT_PRICING)
+    pricing = resolve_pricing(model)
     # Treat input_tokens as uncached input tokens; cached_tokens billed at cached rate
     return (
         (usage.input_tokens * pricing.input_per_m)

@@ -21,7 +21,15 @@ class AnthropicProvider(BaseModelProvider):
         self.max_tokens = max_tokens
 
     @staticmethod
-    def _format_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _append_merged(out: list[dict[str, Any]], role: str, blocks: list[dict[str, Any]]) -> None:
+        """Anthropic Messages API requires strict user/assistant alternation."""
+        if out and out[-1]["role"] == role:
+            out[-1]["content"].extend(blocks)
+        else:
+            out.append({"role": role, "content": blocks})
+
+    @classmethod
+    def _format_messages(cls, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         i = 0
         while i < len(messages):
@@ -40,7 +48,7 @@ class AnthropicProvider(BaseModelProvider):
                             "input": tc["arguments"],
                         }
                     )
-                out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": ""}]})
+                cls._append_merged(out, "assistant", blocks or [{"type": "text", "text": ""}])
                 i += 1
             elif role == "tool":
                 # Group consecutive tool results into a single Anthropic user message
@@ -55,9 +63,9 @@ class AnthropicProvider(BaseModelProvider):
                         }
                     )
                     i += 1
-                out.append({"role": "user", "content": tool_blocks})
+                cls._append_merged(out, "user", tool_blocks)
             else:
-                out.append({"role": "user", "content": str(msg.get("content", ""))})
+                cls._append_merged(out, "user", [{"type": "text", "text": str(msg.get("content", ""))}])
                 i += 1
         return out
 

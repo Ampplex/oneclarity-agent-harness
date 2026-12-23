@@ -1,0 +1,186 @@
+from __future__ import annotations
+import asyncio
+import os
+import time
+from typing import Any
+
+import boto3
+from botocore.exceptions import ClientError
+
+from app.models.base import BaseModelProvider, ModelResponse, TokenUsage, ToolCall
+
+
+class BedrockProvider(BaseModelProvider):
+    def __init__(
+        self,
+        region_name: str | None = None,
+        profile_name: str | None = None,
+        max_tokens: int = 4096,
+        enable_prompt_cache: bool = True,
+    ) -> None:
+        self.region_name = (
+            region_name
+            or os.environ.get("AWS_REGION")
+            or os.environ.get("AWS_DEFAULT_REGION")
+            or "us-east-1"
+        )
+        self.profile_name = profile_name or os.environ.get("AWS_PROFILE")
+        self.max_tokens = max_tokens
+        self.enable_prompt_cache = enable_prompt_cache
+
+        session_kwargs: dict[str, Any] = {"region_name": self.region_name}
+        if self.profile_name:
+            session_kwargs["profile_name"] = self.profile_name
+        session = boto3.Session(**session_kwargs)
+        self._client = session.client("bedrock-runtime")
+
+    @staticmethod
+    def _append_merged(out: list[dict[str, Any]], role: str, blocks: list[dict[str, Any]]) -> None:
+        """Bedrock Converse requires strict user/assistant alternation; merge adjacent same-role turns."""
+        if out and out[-1]["role"] == role:
+            out[-1]["content"].extend(blocks)
+        else:
+            out.append({"role": role, "content": blocks})
+
+    @classmethod
+    def _format_messages(cls, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        i = 0
+        while i < len(messages):
+            msg = messages[i]
+            role = msg["role"]
+            if role == "assistant":
+                blocks: list[dict[str, Any]] = []
+                text = str(msg.get("content") or "").strip()
+                if text:
+                    blocks.append({"text": text})
+                for tc in msg.get("tool_calls") or []:
+                    blocks.append(
+                        {
+                            "toolUse": {
+                                "toolUseId": tc["id"],
+                                "name": tc["name"],
+                                "input": tc["arguments"] if isinstance(tc["arguments"], dict) else {},
+                            }
+                        }
+                    )
+                if not blocks:
+                    blocks.append({"text": "(empty)"})
+                cls._append_merged(out, "assistant", blocks)
+                i += 1
+            elif role == "tool":
+                tool_blocks: list[dict[str, Any]] = []
+                while i < len(messages) and messages[i]["role"] == "tool":
+                    tm = messages[i]
+                    content_text = str(tm.get("content") or "") or "(empty output)"
+                    tool_blocks.append(
+                        {
+                            "toolResult": {
+                                "toolUseId": tm["tool_call_id"],
+                                "content": [{"text": content_text}],
+                            }
+                        }
+                    )
+                    i += 1
+                cls._append_merged(out, "user", tool_blocks)
+            else:
+                text = str(msg.get("content") or "") or "(empty)"
+                cls._append_merged(out, "user", [{"text": text}])
+                i += 1
+        return out
+
+    @staticmethod
+    def _format_tools(tools: list[dict[str, Any]], with_cache: bool) -> dict[str, Any]:
+        tool_list: list[dict[str, Any]] = [
+            {
+                "toolSpec": {
+                    "name": t["name"],
+                    "description": t.get("description", f"Execute {t['name']}."),
+                    "inputSchema": {"json": t["parameters"]},
+                }
+            }
+            for t in tools
+        ]
+        if with_cache and tool_list:
+            tool_list.append({"cachePoint": {"type": "default"}})
+        return {"tools": tool_list}
+
+    def _invoke_converse(
+        self,
+        model: str,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        with_cache: bool,
+    ) -> dict[str, Any]:
+        system_blocks: list[dict[str, Any]] = [{"text": system_prompt}]
+        if with_cache:
+            system_blocks.append({"cachePoint": {"type": "default"}})
+
+        kwargs: dict[str, Any] = {
+            "modelId": model,
+            "system": system_blocks,
+            "messages": self._format_messages(messages),
+            "inferenceConfig": {
+                "maxTokens": self.max_tokens,
+                "temperature": 0.0,
+            },
+        }
+        if tools:
+            kwargs["toolConfig"] = self._format_tools(tools, with_cache=with_cache)
+
+        return self._client.converse(**kwargs)
+
+    async def generate(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str,
+        system_prompt: str,
+    ) -> ModelResponse:
+        t0 = time.monotonic()
+        try:
+            data = await asyncio.to_thread(
+                self._invoke_converse, model, system_prompt, messages, tools, self.enable_prompt_cache
+            )
+        except ClientError as exc:
+            err_msg = str(exc)
+            # Graceful fallback if the chosen Bedrock model/region does not support cachePoint
+            if self.enable_prompt_cache and "cachepoint" in err_msg.lower():
+                self.enable_prompt_cache = False
+                data = await asyncio.to_thread(
+                    self._invoke_converse, model, system_prompt, messages, tools, False
+                )
+            else:
+                raise
+        latency_ms = int((time.monotonic() - t0) * 1000)
+
+        output_msg = data.get("output", {}).get("message", {})
+        text_parts: list[str] = []
+        parsed_calls: list[ToolCall] = []
+
+        for block in output_msg.get("content", []):
+            if "text" in block:
+                text_parts.append(block["text"])
+            elif "toolUse" in block:
+                tu = block["toolUse"]
+                parsed_calls.append(
+                    ToolCall(
+                        id=tu["toolUseId"],
+                        name=tu["name"],
+                        arguments=tu.get("input") if isinstance(tu.get("input"), dict) else {},
+                    )
+                )
+
+        usage_raw = data.get("usage") or {}
+        uncached_in = int(usage_raw.get("inputTokens", 0)) + int(usage_raw.get("cacheWriteInputTokens", 0))
+        cached_in = int(usage_raw.get("cacheReadInputTokens", 0))
+        out_tokens = int(usage_raw.get("outputTokens", 0))
+
+        return ModelResponse(
+            text="\n".join(text_parts) if text_parts else None,
+            tool_calls=parsed_calls,
+            usage=TokenUsage(input_tokens=uncached_in, cached_tokens=cached_in, output_tokens=out_tokens),
+            latency_ms=latency_ms,
+            stop_reason=data.get("stopReason") or "end_turn",
+        )

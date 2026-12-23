@@ -43,6 +43,15 @@ class RunCommandArgs(StrictBaseModel):
     timeout_sec: int = Field(30, ge=1, le=300, description="Hard timeout in seconds.")
 
 
+_TOOL_DESCRIPTIONS: dict[str, str] = {
+    "read_file": "Read a file inside the repository with 1-based line numbers; use start_line/end_line for large files.",
+    "write_file": "Create or overwrite a file inside the repository.",
+    "edit_file": "Replace an exact unique substring (old_str) with new_str in an existing repository file.",
+    "search": "Search for a literal substring across repository files, optionally filtered by filename glob.",
+    "run_command": "Execute a shell command inside the isolated repository sandbox with a hard timeout.",
+}
+
+
 class ToolRegistry:
     def __init__(self, sandbox: SandboxBackend, repo_label: str = "/workspace") -> None:
         self.sandbox = sandbox
@@ -57,7 +66,11 @@ class ToolRegistry:
 
     def schemas(self) -> list[dict[str, Any]]:
         return [
-            {"name": name, "parameters": model_cls.model_json_schema()}
+            {
+                "name": name,
+                "description": _TOOL_DESCRIPTIONS[name],
+                "parameters": model_cls.model_json_schema(),
+            }
             for name, (model_cls, _) in self._handlers.items()
         ]
 
