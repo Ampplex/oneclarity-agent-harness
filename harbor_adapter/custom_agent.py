@@ -16,7 +16,7 @@ from app.core.agent_loop import AgentLoop
 from app.models.provider_adapter import create_provider
 from app.persistence.db import TraceStore
 from app.sandbox.harbor_backend import HarborSandboxBackend
-from app.tools.registry import ToolRegistry
+from app.tools.registry import HarborRunCommandArgs, ToolRegistry
 from app.verification.verifier import Verifier
 
 
@@ -29,9 +29,9 @@ class OneClarityHarborAgent(BaseAgent):
         self,
         logs_dir: Path,
         model_name: str | None = None,
-        max_steps: int = 35,
-        max_cost_usd: float = 0.50,
-        max_seconds: int = 480,
+        max_steps: int = 80,
+        max_cost_usd: float = 1.00,
+        max_seconds: int = 840,
         **kwargs: Any,
     ) -> None:
         super().__init__(logs_dir=logs_dir, model_name=model_name, **kwargs)
@@ -70,7 +70,11 @@ class OneClarityHarborAgent(BaseAgent):
 
         trace_db = Path(self.logs_dir) / "trace.db"
         store = TraceStore(db_path=trace_db)
-        tools = ToolRegistry(sandbox, repo_label=sandbox._workdir)
+        tools = ToolRegistry(
+            sandbox,
+            repo_label=sandbox._workdir,
+            run_command_args_model=HarborRunCommandArgs,
+        )
 
         loop = AgentLoop(
             provider=provider,
@@ -81,6 +85,7 @@ class OneClarityHarborAgent(BaseAgent):
             max_steps=self.max_steps,
             max_cost_usd=self.max_cost_usd,
             max_seconds=self.max_seconds,
+            max_identical_actions=3,
             permission_mode="autonomous",
             verifier=Verifier(test_command=None, auto_detect=False),
         )

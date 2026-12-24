@@ -53,7 +53,7 @@ async def test_host_filesystem_and_network_isolation(tmp_path: Path):
         # 2. Absolute path via tool blocked
         abs_read = await registry.execute("read_file", {"path": "/etc/passwd"})
         assert not abs_read.ok
-        assert "not allowed" in abs_read.output.lower()
+        assert "escapes workspace root" in abs_read.output.lower()
 
         # 3. Symlink escape via tool blocked
         symlink_read = await registry.execute("read_file", {"path": "escape_link"})

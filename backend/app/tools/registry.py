@@ -17,18 +17,18 @@ class StrictBaseModel(BaseModel):
 
 
 class ReadFileArgs(StrictBaseModel):
-    path: str = Field(..., min_length=1, description="Relative path to file inside the repository.")
+    path: str = Field(..., min_length=1, description="Path relative to the repository or absolute path inside it.")
     start_line: int = Field(1, ge=1, description="1-based start line.")
     end_line: int | None = Field(None, ge=1, description="Optional 1-based end line.")
 
 
 class WriteFileArgs(StrictBaseModel):
-    path: str = Field(..., min_length=1, description="Relative path for the file to create or overwrite.")
+    path: str = Field(..., min_length=1, description="Path relative to the repository or absolute path inside it.")
     content: str = Field(..., description="Full file content.")
 
 
 class EditFileArgs(StrictBaseModel):
-    path: str = Field(..., min_length=1, description="Relative path to the file to edit.")
+    path: str = Field(..., min_length=1, description="Path relative to the repository or absolute path inside it.")
     old_str: str = Field(..., min_length=1, description="Exact unique substring to replace.")
     new_str: str = Field(..., description="Replacement string.")
 
@@ -40,20 +40,39 @@ class SearchArgs(StrictBaseModel):
 
 class RunCommandArgs(StrictBaseModel):
     command: str = Field(..., min_length=1, description="Shell command to execute inside the sandbox.")
-    timeout_sec: int = Field(30, ge=1, le=300, description="Hard timeout in seconds.")
+    timeout_sec: int = Field(
+        30,
+        ge=1,
+        le=120,
+        description="Hard timeout in seconds (defaults to 30; maximum 120).",
+    )
+
+
+class HarborRunCommandArgs(RunCommandArgs):
+    timeout_sec: int = Field(
+        120,
+        ge=1,
+        le=300,
+        description="Hard timeout in seconds (defaults to 120; use up to 300 for long builds or installs).",
+    )
 
 
 _TOOL_DESCRIPTIONS: dict[str, str] = {
-    "read_file": "Read a file inside the repository with 1-based line numbers; use start_line/end_line for large files.",
-    "write_file": "Create or overwrite a file inside the repository.",
-    "edit_file": "Replace an exact unique substring (old_str) with new_str in an existing repository file.",
+    "read_file": "Read a file inside the repository with 1-based line numbers; use start_line/end_line for large files. Paths may be relative or absolute within the repository.",
+    "write_file": "Create or overwrite a file inside the repository. Paths may be relative or absolute within the repository.",
+    "edit_file": "Replace an exact unique substring (old_str) with new_str in an existing repository file. Paths may be relative or absolute within the repository.",
     "search": "Search for a literal substring across repository files, optionally filtered by filename glob.",
     "run_command": "Execute a shell command inside the isolated repository sandbox with a hard timeout.",
 }
 
 
 class ToolRegistry:
-    def __init__(self, sandbox: SandboxBackend, repo_label: str = "/workspace") -> None:
+    def __init__(
+        self,
+        sandbox: SandboxBackend,
+        repo_label: str = "/workspace",
+        run_command_args_model: type[BaseModel] = RunCommandArgs,
+    ) -> None:
         self.sandbox = sandbox
         self.repo_root = repo_label
         self._handlers: dict[str, tuple[type[BaseModel], Callable[[Any], Awaitable[ToolResult]]]] = {
@@ -61,7 +80,7 @@ class ToolRegistry:
             "write_file": (WriteFileArgs, self._write_file),
             "edit_file": (EditFileArgs, self._edit_file),
             "search": (SearchArgs, self._search),
-            "run_command": (RunCommandArgs, self._run_command),
+            "run_command": (run_command_args_model, self._run_command),
         }
 
     def schemas(self) -> list[dict[str, Any]]:

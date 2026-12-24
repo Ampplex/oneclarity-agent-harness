@@ -1,0 +1,21 @@
+# Design note
+
+## Architecture and key decisions
+
+The harness keeps the assessed control loop in `AgentLoop`: assemble model input, call a provider, validate and execute tool calls, persist each event/checkpoint, enforce budgets and permissions, verify before completion, then continue or stop. Provider adapters share one `BaseModelProvider` interface. AWS Bedrock uses Converse; Qwen3-Coder requests omit unsupported prompt-cache markers and use published US on-demand rates for normalized cost reporting.
+
+The five tools use strict Pydantic schemas and execute through a `SandboxBackend`. Docker runs commands with CPU, memory, process, network, and timeout restrictions; the Harbor adapter lets the same loop run in benchmark task containers. SQLite WAL is the durable trace/checkpoint store, while an in-process event bus streams step events to the WebSocket UI. The React UI reads persisted runs and traces, so browser refresh does not own run state.
+
+The context manager caps tool output and compacts old message groups while preserving tool-call/result pairing. Budget checks cover steps, cost, elapsed time, and repeated actions. Risky shell commands require approval in interactive mode. Before marking a run complete, the verifier executes configured or detected tests; Terminal-Bench holds tests out of the agent container, so its independent Harbor verifier remains the final score.
+
+The reference architecture is retained rather than replaced. WebSockets were chosen over polling for live step delivery, SQLite over a remote trace service for a single-machine demo, and Harbor’s environment interface over a second sandbox implementation for benchmark runs. The loop is handwritten rather than delegated to an agent framework, as required by the assignment.
+
+## Evidence, limitations, and next steps
+
+The live Qwen3-Coder Pass #1 and Pass #4 tests passed; Pass #4 compacted context five times. In the `kv-store-grpc` smoke, Pi and mini-swe-agent each passed 1/1. OneClarity initially failed because it generated a protobuf field name that disagreed with the held-out tests; after replacing task-specific prompt advice with a general exact-contract/end-to-end instruction, its one permitted retest passed 1/1. This is smoke evidence only, not a 30-task comparison or a claim that one harness is better.
+
+The Harbor adapter intentionally disables local test auto-detection to avoid launching arbitrary repository suites; Harbor's held-out verifier is the benchmark score. Local/UI runs retain auto-detection. Mini-SWE-Agent setup exceeded Harbor’s initial six-minute timeout on this Mac; the benchmark runner now uses a 2× setup-timeout multiplier for that harness only. An 8 GB Apple Silicon host is a poor environment for long, resource-heavy benchmark runs; benchmark execution can still time out or incur substantial disk usage.
+
+The deterministic seed-42 sample from Harbor’s `terminal-bench/terminal-bench-2-1` dataset is complete: 35 of 40 candidates passed Oracle, and the first 30 passing tasks in sample order are frozen with per-task SHA-256 references in `benchmarks/selected_tasks.json`. Seven candidates with Docker-daemon errors and three unfinished candidates were rerun after a laptop restart; all ten reruns passed. Five candidates were excluded (two verifier timeouts, one Oracle reward 0, one Oracle process error, one environment-start timeout).
+
+The initial OneClarity v1 run was stopped after 11/30 tasks (2 passed, 9 failed) when traces exposed a 35-step cap, a 480-second cap, short command timeouts, and absolute in-workspace paths rejected by the file helper. The clean v2 Harbor limits are 80 steps, 840 seconds, $1.00, and `run_command` 120 seconds by default/300 maximum; the three-identical-call loop guard remains active. Harbor does not expose its per-task timeout through `AgentContext`, so 840 seconds is the fallback. Local/UI limits remain unchanged. File tools now accept absolute paths only when they resolve inside the workspace. The selected task set is unchanged; archive v1 separately rather than mixing its partial results with v2. Report the Qwen comparison as a documented departure from the assignment’s named Claude/GPT baseline pairing, not as satisfying that requirement.

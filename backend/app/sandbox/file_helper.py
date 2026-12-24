@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 FILE_HELPER_PY = r"""
-import base64, json, os, sys
+import base64, json, sys
 from pathlib import Path
 
 req = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))
@@ -9,9 +9,8 @@ root = Path(req["root"]).resolve()
 op = req["op"]
 
 def safe_path(rel: str) -> Path:
-    if os.path.isabs(rel):
-        raise ValueError(f"Absolute paths are not allowed: {rel}")
-    target = (root / rel).resolve()
+    candidate = Path(rel)
+    target = (candidate if candidate.is_absolute() else root / candidate).resolve()
     if target != root and root not in target.parents:
         raise ValueError(f"Path '{rel}' escapes workspace root.")
     return target

@@ -14,5 +14,3 @@ frontend/dist/
 .env
 AI_USE.md
 DECISIONS.md
-/docs/design_note.md
-/docs/ai_use_note.md
