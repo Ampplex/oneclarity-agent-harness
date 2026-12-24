@@ -56,6 +56,12 @@ def test_mistral_large_3_pricing_uses_environment(monkeypatch):
     assert cost == pytest.approx(0.42 + 0.21 + 1.26)
 
 
+def test_qwen3_coder_bedrock_pricing():
+    usage = TokenUsage(input_tokens=1_000_000, cached_tokens=1_000_000, output_tokens=1_000_000)
+    cost = compute_cost_usd("qwen.qwen3-coder-480b-a35b-v1:0", usage)
+    assert cost == pytest.approx(0.45 + 0.45 + 1.80)
+
+
 @pytest.mark.parametrize("key_env", ["BEDROCK_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"])
 @pytest.mark.asyncio
 async def test_bedrock_provider_uses_api_key_as_bearer_token(monkeypatch, key_env: str):
@@ -205,3 +211,35 @@ async def test_bedrock_provider_retries_throttling(monkeypatch):
 
     assert calls == 3
     assert result.text == "ok"
+
+
+@pytest.mark.asyncio
+async def test_qwen_skips_unsupported_prompt_cache(monkeypatch):
+    provider = BedrockProvider(enable_prompt_cache=True)
+    requests: list[dict] = []
+
+    def converse(**kwargs):
+        requests.append(kwargs)
+        return {
+            "output": {"message": {"content": [{"text": "ok"}]}},
+            "usage": {},
+            "stopReason": "end_turn",
+        }
+
+    provider._client = type("Client", (), {})()
+    provider._client.converse = converse
+    result = await provider.generate(
+        messages=[{"role": "user", "content": "Hi"}],
+        tools=[],
+        model="qwen.qwen3-coder-480b-a35b-v1:0",
+        system_prompt="Be helpful.",
+    )
+
+    assert result.text == "ok"
+    assert requests
+    assert all(
+        "cachePoint" not in block
+        for request in requests
+        for block in request["system"]
+    )
+    assert provider.enable_prompt_cache is True

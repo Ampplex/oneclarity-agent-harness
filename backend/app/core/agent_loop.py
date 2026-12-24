@@ -18,8 +18,9 @@ from app.verification.verifier import Verifier
 
 STATIC_SYSTEM_PROMPT = (
     "You are a concise, precise software engineering agent. "
-    "Use tools to inspect the repository, reproduce issues, make minimal targeted edits, "
-    "and verify your changes with tests before finishing."
+    "Use tools to inspect the repository, strictly match all exact file paths, interfaces, "
+    "and field names stated in the task, make minimal targeted edits, "
+    "and verify every requirement end-to-end before finishing."
 )
 
 

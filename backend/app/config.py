@@ -11,9 +11,10 @@ class ModelPricing:
     output_per_m: float
 
 
-# USD per 1,000,000 tokens (update exact rates when your benchmark model is finalized)
+# USD per 1,000,000 tokens (regional rates may differ).
 MODEL_PRICING: dict[str, ModelPricing] = {
     "mock-v1": ModelPricing(input_per_m=1.00, cached_input_per_m=0.25, output_per_m=4.00),
+    "qwen3-coder-480b": ModelPricing(input_per_m=0.45, cached_input_per_m=0.45, output_per_m=1.80),
     "gpt-4.1-mini": ModelPricing(input_per_m=0.40, cached_input_per_m=0.10, output_per_m=1.60),
     "gpt-4.1": ModelPricing(input_per_m=2.00, cached_input_per_m=0.50, output_per_m=8.00),
     "claude-sonnet-4-5": ModelPricing(input_per_m=3.00, cached_input_per_m=0.30, output_per_m=15.00),
@@ -27,6 +28,9 @@ def resolve_pricing(model: str) -> ModelPricing:
     if model in MODEL_PRICING:
         return MODEL_PRICING[model]
     lowered = model.lower()
+    for key, pricing in MODEL_PRICING.items():
+        if key in lowered:
+            return pricing
     if "mistral-large-3" in lowered or "mistral-large3" in lowered:
         input_per_m = float(
             os.environ.get(
@@ -51,10 +55,6 @@ def resolve_pricing(model: str) -> ModelPricing:
             cached_input_per_m=cached_input_per_m,
             output_per_m=output_per_m,
         )
-    # Match cross-region / dated Bedrock IDs such as us.anthropic.claude-haiku-4-5-20251001-v1:0
-    for key, pricing in MODEL_PRICING.items():
-        if key in lowered:
-            return pricing
     return DEFAULT_PRICING
 
 

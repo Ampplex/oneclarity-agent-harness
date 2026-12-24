@@ -208,18 +208,19 @@ class BedrockProvider(BaseModelProvider):
         system_prompt: str,
     ) -> ModelResponse:
         t0 = time.monotonic()
+        with_cache = self.enable_prompt_cache and "qwen" not in model.lower()
         try:
             data = await self._invoke_with_retry(
                 model,
                 system_prompt,
                 messages,
                 tools,
-                with_cache=self.enable_prompt_cache,
+                with_cache=with_cache,
             )
         except ClientError as exc:
             err_code = str(exc.response.get("Error", {}).get("Code", ""))
             err_msg = str(exc)
-            if self.enable_prompt_cache and (
+            if with_cache and (
                 any(
                     phrase in err_msg.lower()
                     for phrase in ("cachepoint", "cache point", "prompt cach")
@@ -227,6 +228,7 @@ class BedrockProvider(BaseModelProvider):
                 or err_code == "ValidationException"
             ):
                 self.enable_prompt_cache = False
+                with_cache = False
                 data = await self._invoke_with_retry(
                     model,
                     system_prompt,

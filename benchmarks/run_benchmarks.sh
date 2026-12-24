@@ -1,48 +1,71 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TASKS_FILE="${TASKS_FILE:-benchmarks/selected_tasks.json}"
-MODEL="${MODEL:-}"
+HARNESS="${1:-}"
+MODEL="${BENCHMARK_MODEL_ID:-${MODEL:-}}"
 N_CONCURRENT="${N_CONCURRENT:-1}"
-BATCH_ID="${BATCH_ID:-mistral-large-3-$(date -u +%Y%m%dT%H%M%SZ)}"
+DATASET="${DATASET:-terminal-bench/terminal-bench-2-1}"
+BATCH_ID="${BATCH_ID:-tb21_qwen3_coder_480b}"
+ENV_FILE="${HARNESS_ENV_FILE:-}"
 
+if [[ -z "$HARNESS" || ! "$HARNESS" =~ ^(oneclarity|mini-swe-agent|pi)$ ]]; then
+  echo "Usage: $0 {oneclarity|mini-swe-agent|pi}" >&2
+  exit 2
+fi
 if [[ -z "$MODEL" ]]; then
-  echo "MODEL is required (for example an exact Bedrock model ID)." >&2
-  exit 2
-fi
-if [[ ! -f "$TASKS_FILE" ]]; then
-  echo "Missing $TASKS_FILE; freeze tasks with benchmarks/select_tasks.py first." >&2
+  echo "BENCHMARK_MODEL_ID is required." >&2
   exit 2
 fi
 
-python3 - <<'PY'
+args=(
+  --dataset "$DATASET"
+  --n-concurrent "$N_CONCURRENT"
+  --jobs-dir "jobs/$BATCH_ID/$HARNESS"
+)
+
+if [[ "${SMOKE:-0}" == "1" ]]; then
+  args+=(--include-task-name "terminal-bench/kv-store-grpc")
+else
+  TASKS_FILE="${TASKS_FILE:-benchmarks/selected_tasks.json}"
+  if [[ ! -f "$TASKS_FILE" ]]; then
+    echo "Missing $TASKS_FILE; freeze tasks before a full run." >&2
+    exit 2
+  fi
+  while IFS= read -r task; do
+    [[ -n "$task" ]] && args+=(--include-task-name "$task")
+  done < <(python3 - "$TASKS_FILE" <<'PY'
 import json
-payload = json.load(open("benchmarks/selected_tasks.json", encoding="utf-8"))
-assert len(payload["tasks"]) == 30
-assert payload["oracle_verification"] == "passed"
+import sys
+payload = json.load(open(sys.argv[1], encoding="utf-8"))
+if payload.get("oracle_verification") != "passed" or len(payload.get("tasks", [])) != 30:
+    raise SystemExit("Selected task file must contain 30 oracle-verified tasks.")
+print("\n".join(payload["tasks"]))
 PY
+)
+fi
 
-export BEDROCK_TEST_MODEL="$MODEL"
-export BATCH_ID
+if [[ -n "$ENV_FILE" ]]; then
+  args+=(--env-file "$ENV_FILE")
+fi
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+export AWS_REGION="${AWS_REGION:-us-west-2}"
+export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-$AWS_REGION}"
 
-for harness in oneclarity-harness mini-swe-agent pi claude-code; do
-  echo "=== Harness: $harness ==="
-  case "$harness" in
-    oneclarity-harness)
-      harbor run --dataset terminal-bench@2.1 --agent oneclarity-harness \
-        --model "$MODEL" --n-concurrent "$N_CONCURRENT" --jobs-dir "jobs/$BATCH_ID/$harness"
-      ;;
-    mini-swe-agent)
-      harbor run --dataset terminal-bench@2.1 --agent mini-swe-agent \
-        --model "bedrock/$MODEL" --n-concurrent "$N_CONCURRENT" --jobs-dir "jobs/$BATCH_ID/$harness"
-      ;;
-    pi)
-      harbor run --dataset terminal-bench@2.1 --agent pi \
-        --model "bedrock/$MODEL" --n-concurrent "$N_CONCURRENT" --jobs-dir "jobs/$BATCH_ID/$harness"
-      ;;
-    claude-code)
-      harbor run --dataset terminal-bench@2.1 --agent claude-code \
-        --model "$MODEL" --n-concurrent "$N_CONCURRENT" --jobs-dir "jobs/$BATCH_ID/$harness"
-      ;;
-  esac
-done
+case "$HARNESS" in
+  oneclarity)
+    agent="harbor_adapter.custom_agent:OneClarityHarborAgent"
+    model="bedrock/$MODEL"
+    ;;
+  mini-swe-agent)
+    agent="mini-swe-agent"
+    model="bedrock/$MODEL"
+    args+=(--agent-setup-timeout-multiplier "${AGENT_SETUP_TIMEOUT_MULTIPLIER:-2}")
+    ;;
+  pi)
+    agent="pi"
+    model="bedrock/$MODEL"
+    ;;
+esac
+
+echo "Harbor smoke=$([[ "${SMOKE:-0}" == "1" ]] && echo yes || echo no) harness=$HARNESS model=$MODEL batch=$BATCH_ID"
+harbor run "${args[@]}" --agent "$agent" --model "$model"
