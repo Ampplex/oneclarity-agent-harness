@@ -562,7 +562,7 @@ def main() -> None:
         trials: list[tuple[Path, dict[str, Any]]] = []
         for result_path in sorted(jobs_root.rglob("result.json")):
             result = json.loads(result_path.read_text(encoding="utf-8"))
-            if not result.get("task_name"):
+            if not result.get("task_name") or not result.get("finished_at"):
                 continue
             trials.append((result_path.parent, result))
         if not trials:

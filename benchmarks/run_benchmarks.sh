@@ -17,36 +17,6 @@ if [[ -z "$MODEL" ]]; then
   exit 2
 fi
 
-args=(
-  --dataset "$DATASET"
-  --n-concurrent "$N_CONCURRENT"
-  --jobs-dir "jobs/$BATCH_ID/$HARNESS"
-)
-
-if [[ "${SMOKE:-0}" == "1" ]]; then
-  args+=(--include-task-name "terminal-bench/kv-store-grpc")
-else
-  TASKS_FILE="${TASKS_FILE:-benchmarks/selected_tasks.json}"
-  if [[ ! -f "$TASKS_FILE" ]]; then
-    echo "Missing $TASKS_FILE; freeze tasks before a full run." >&2
-    exit 2
-  fi
-  while IFS= read -r task; do
-    [[ -n "$task" ]] && args+=(--include-task-name "$task")
-  done < <(python3 - "$TASKS_FILE" <<'PY'
-import json
-import sys
-payload = json.load(open(sys.argv[1], encoding="utf-8"))
-if payload.get("oracle_verification") != "passed" or len(payload.get("tasks", [])) != 30:
-    raise SystemExit("Selected task file must contain 30 oracle-verified tasks.")
-print("\n".join(payload["tasks"]))
-PY
-)
-fi
-
-if [[ -n "$ENV_FILE" ]]; then
-  args+=(--env-file "$ENV_FILE")
-fi
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 export AWS_REGION="${AWS_REGION:-us-west-2}"
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-$AWS_REGION}"
@@ -59,7 +29,6 @@ case "$HARNESS" in
   mini-swe-agent)
     agent="mini-swe-agent"
     model="bedrock/$MODEL"
-    args+=(--agent-setup-timeout-multiplier "${AGENT_SETUP_TIMEOUT_MULTIPLIER:-2}")
     ;;
   pi)
     agent="pi"
@@ -68,4 +37,37 @@ case "$HARNESS" in
 esac
 
 echo "Harbor smoke=$([[ "${SMOKE:-0}" == "1" ]] && echo yes || echo no) harness=$HARNESS model=$MODEL batch=$BATCH_ID"
-harbor run "${args[@]}" --agent "$agent" --model "$model"
+if [[ "${SMOKE:-0}" == "1" ]]; then
+  args=(
+    --dataset "$DATASET"
+    --n-concurrent "$N_CONCURRENT"
+    --jobs-dir "jobs/$BATCH_ID/$HARNESS"
+    --include-task-name "terminal-bench/kv-store-grpc"
+  )
+  if [[ -n "$ENV_FILE" ]]; then
+    args+=(--env-file "$ENV_FILE")
+  fi
+  if [[ "$HARNESS" == "mini-swe-agent" ]]; then
+    args+=(--agent-setup-timeout-multiplier "${AGENT_SETUP_TIMEOUT_MULTIPLIER:-2}")
+  fi
+  exec harbor run "${args[@]}" --agent "$agent" --model "$model"
+fi
+
+TASKS_FILE="${TASKS_FILE:-benchmarks/selected_tasks.json}"
+checkpoint_args=(
+  --jobs-dir "jobs/$BATCH_ID/$HARNESS/full"
+  --tasks-file "$TASKS_FILE"
+  --batch-id "$BATCH_ID"
+  --harness "$HARNESS"
+  --model "$MODEL"
+  --dataset "$DATASET"
+  --agent "$agent"
+  --n-concurrent "$N_CONCURRENT"
+)
+if [[ -n "$ENV_FILE" ]]; then
+  checkpoint_args+=(--env-file "$ENV_FILE")
+fi
+if [[ "$HARNESS" == "mini-swe-agent" ]]; then
+  checkpoint_args+=(--setup-timeout-multiplier "${AGENT_SETUP_TIMEOUT_MULTIPLIER:-2}")
+fi
+exec python3 benchmarks/run_checkpointed_benchmark.py "${checkpoint_args[@]}"
