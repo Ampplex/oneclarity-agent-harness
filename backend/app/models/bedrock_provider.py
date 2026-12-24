@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import os
+import random
 import time
 from typing import Any
 from urllib.parse import quote
@@ -42,6 +43,9 @@ class BedrockProvider(BaseModelProvider):
             ),
             None,
         )
+        self.max_retries = int(os.environ.get("BEDROCK_MAX_RETRIES", "5"))
+        self.retry_base_seconds = float(os.environ.get("BEDROCK_RETRY_BASE_SECONDS", "1.0"))
+        self.retry_max_seconds = float(os.environ.get("BEDROCK_RETRY_MAX_SECONDS", "30.0"))
 
         self._client = None
         if not self.bedrock_api_key:
@@ -205,13 +209,16 @@ class BedrockProvider(BaseModelProvider):
     ) -> ModelResponse:
         t0 = time.monotonic()
         try:
-            data = await asyncio.to_thread(
-                self._invoke_converse, model, system_prompt, messages, tools, self.enable_prompt_cache
+            data = await self._invoke_with_retry(
+                model,
+                system_prompt,
+                messages,
+                tools,
+                with_cache=self.enable_prompt_cache,
             )
         except ClientError as exc:
             err_code = str(exc.response.get("Error", {}).get("Code", ""))
             err_msg = str(exc)
-            # Graceful fallback if the chosen Bedrock model/region rejects cachePoint
             if self.enable_prompt_cache and (
                 any(
                     phrase in err_msg.lower()
@@ -220,8 +227,12 @@ class BedrockProvider(BaseModelProvider):
                 or err_code == "ValidationException"
             ):
                 self.enable_prompt_cache = False
-                data = await asyncio.to_thread(
-                    self._invoke_converse, model, system_prompt, messages, tools, False
+                data = await self._invoke_with_retry(
+                    model,
+                    system_prompt,
+                    messages,
+                    tools,
+                    with_cache=False,
                 )
             else:
                 raise
@@ -256,3 +267,43 @@ class BedrockProvider(BaseModelProvider):
             latency_ms=latency_ms,
             stop_reason=data.get("stopReason") or "end_turn",
         )
+
+    async def _invoke_with_retry(
+        self,
+        model: str,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        with_cache: bool,
+    ) -> dict[str, Any]:
+        retryable = {
+            "ThrottlingException",
+            "TooManyRequestsException",
+            "ServiceUnavailableException",
+            "ModelTimeoutException",
+            "RequestTimeoutException",
+            "429",
+            "503",
+            "504",
+        }
+        last_exc: ClientError | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                return await asyncio.to_thread(
+                    self._invoke_converse,
+                    model,
+                    system_prompt,
+                    messages,
+                    tools,
+                    with_cache,
+                )
+            except ClientError as exc:
+                code = str(exc.response.get("Error", {}).get("Code", "")).rsplit("#", 1)[-1]
+                if code not in retryable or attempt >= self.max_retries:
+                    raise
+                last_exc = exc
+                base = min(self.retry_base_seconds * (2**attempt), self.retry_max_seconds)
+                await asyncio.sleep(base * (0.75 + random.random() * 0.5))
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("Bedrock retry loop exited without a response.")

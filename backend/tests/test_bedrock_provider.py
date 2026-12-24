@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from botocore.exceptions import ClientError
 
 from app.config import compute_cost_usd
 from app.models.anthropic_provider import AnthropicProvider
@@ -44,6 +45,15 @@ def test_bedrock_cross_region_pricing_lookup():
     sonnet_cost = compute_cost_usd("global.anthropic.claude-sonnet-4-5-20250929-v1:0", usage)
     assert haiku_cost == pytest.approx(1.00 + 0.10 + 5.00)
     assert sonnet_cost == pytest.approx(3.00 + 0.30 + 15.00)
+
+
+def test_mistral_large_3_pricing_uses_environment(monkeypatch):
+    monkeypatch.setenv("MISTRAL_LARGE_3_INPUT_PER_M", "0.42")
+    monkeypatch.setenv("MISTRAL_LARGE_3_CACHED_INPUT_PER_M", "0.21")
+    monkeypatch.setenv("MISTRAL_LARGE_3_OUTPUT_PER_M", "1.26")
+    usage = TokenUsage(input_tokens=1_000_000, cached_tokens=1_000_000, output_tokens=1_000_000)
+    cost = compute_cost_usd("mistral.mistral-large-3-v1:0", usage)
+    assert cost == pytest.approx(0.42 + 0.21 + 1.26)
 
 
 @pytest.mark.parametrize("key_env", ["BEDROCK_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"])
@@ -160,3 +170,38 @@ def test_bedrock_aws_iam_sentinel_uses_boto3_credentials(monkeypatch):
     assert provider.bedrock_api_key is None
     assert provider._client is client
     assert session_options == {"region_name": "us-west-2"}
+
+
+@pytest.mark.asyncio
+async def test_bedrock_provider_retries_throttling(monkeypatch):
+    provider = BedrockProvider(enable_prompt_cache=False)
+    provider.max_retries = 2
+    provider.retry_base_seconds = 0.001
+    provider.retry_max_seconds = 0.002
+    calls = 0
+
+    def throttled(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise ClientError(
+                {"Error": {"Code": "ThrottlingException", "Message": "throttled"}},
+                "Converse",
+            )
+        return {
+            "output": {"message": {"content": [{"text": "ok"}]}},
+            "usage": {"inputTokens": 1, "outputTokens": 1},
+            "stopReason": "end_turn",
+        }
+
+    provider._client = type("Client", (), {})()
+    provider._client.converse = throttled
+    result = await provider.generate(
+        messages=[{"role": "user", "content": "Hi"}],
+        tools=[],
+        model="mistral.mistral-large-3-test",
+        system_prompt="Be helpful.",
+    )
+
+    assert calls == 3
+    assert result.text == "ok"

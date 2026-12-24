@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 from dataclasses import dataclass
 from app.models.base import TokenUsage
 
@@ -26,6 +27,30 @@ def resolve_pricing(model: str) -> ModelPricing:
     if model in MODEL_PRICING:
         return MODEL_PRICING[model]
     lowered = model.lower()
+    if "mistral-large-3" in lowered or "mistral-large3" in lowered:
+        input_per_m = float(
+            os.environ.get(
+                "MISTRAL_LARGE_3_INPUT_PER_M",
+                "0.50",
+            )
+        )
+        cached_input_per_m = float(
+            os.environ.get(
+                "MISTRAL_LARGE_3_CACHED_INPUT_PER_M",
+                str(input_per_m),
+            )
+        )
+        output_per_m = float(
+            os.environ.get(
+                "MISTRAL_LARGE_3_OUTPUT_PER_M",
+                "1.50",
+            )
+        )
+        return ModelPricing(
+            input_per_m=input_per_m,
+            cached_input_per_m=cached_input_per_m,
+            output_per_m=output_per_m,
+        )
     # Match cross-region / dated Bedrock IDs such as us.anthropic.claude-haiku-4-5-20251001-v1:0
     for key, pricing in MODEL_PRICING.items():
         if key in lowered:
