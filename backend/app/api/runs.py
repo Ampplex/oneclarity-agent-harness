@@ -1,13 +1,19 @@
 from __future__ import annotations
+import asyncio
 import os
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import DEFAULT_PRICING, MODEL_PRICING, estimate_max_cost_usd
 from app.persistence.db import utc_now
+from app.services.repository_importer import (
+    MAX_ARCHIVE_BYTES,
+    import_github_repository,
+    import_zip_archive,
+)
 
 router = APIRouter(prefix="/api", tags=["runs"])
 
@@ -56,6 +62,10 @@ class EstimateRequest(BaseModel):
     model: str = Field(..., min_length=1)
     max_steps: int = Field(25, ge=1, le=500)
     max_cost_usd: float = Field(0.50, gt=0, le=100)
+
+
+class GitHubImportRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
 
 
 class CreateRunRequest(BaseModel):
@@ -128,6 +138,33 @@ async def get_config() -> dict[str, Any]:
 @router.post("/runs/estimate")
 async def estimate_run_cost(req: EstimateRequest) -> dict[str, float]:
     return estimate_max_cost_usd(req.model, req.max_steps, req.max_cost_usd)
+
+
+@router.post("/repositories/import/zip")
+async def import_zip(request: Request, file: UploadFile = File(...)) -> dict[str, str]:
+    if not file.filename or Path(file.filename).suffix.lower() != ".zip":
+        await file.close()
+        raise HTTPException(status_code=415, detail="Choose a ZIP file to import.")
+    archive = await file.read(MAX_ARCHIVE_BYTES + 1)
+    if len(archive) > MAX_ARCHIVE_BYTES:
+        await file.close()
+        raise HTTPException(status_code=413, detail="ZIP uploads are limited to 50 MB.")
+    manager = request.app.state.run_manager
+    try:
+        return await asyncio.to_thread(import_zip_archive, manager.workspaces_root, archive)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        await file.close()
+
+
+@router.post("/repositories/import/github")
+async def import_github(req: GitHubImportRequest, request: Request) -> dict[str, str]:
+    manager = request.app.state.run_manager
+    try:
+        return await asyncio.to_thread(import_github_repository, manager.workspaces_root, req.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/runs")

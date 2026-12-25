@@ -12,6 +12,8 @@ interface FieldErrors {
   max_seconds?: string
 }
 
+type RepositorySource = 'path' | 'zip' | 'github'
+
 export function NewRun() {
   const navigate = useNavigate()
   const formRef = useRef<HTMLFormElement>(null)
@@ -19,6 +21,9 @@ export function NewRun() {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [task, setTask] = useState('')
   const [repoPath, setRepoPath] = useState('')
+  const [repoSource, setRepoSource] = useState<RepositorySource>('path')
+  const [zipFile, setZipFile] = useState<File | null>(null)
+  const [githubUrl, setGithubUrl] = useState('')
   const [provider, setProvider] = useState('bedrock')
   const [model, setModel] = useState('')
   const [testCommand, setTestCommand] = useState('')
@@ -31,6 +36,7 @@ export function NewRun() {
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [importing, setImporting] = useState(false)
 
   useEffect(() => {
     api
@@ -75,16 +81,49 @@ export function NewRun() {
     const demo = config?.demo_repos[0]
     if (!demo) return
     setRepoPath(demo.path)
+    setRepoSource('path')
     setTask(demo.default_task)
     setTestCommand(demo.default_test_command)
     setFieldErrors({})
     setServerError(null)
   }
 
+  const handleImportRepository = async () => {
+    setServerError(null)
+    if (repoSource === 'zip' && !zipFile) {
+      setServerError('Choose a ZIP file to import.')
+      return
+    }
+    if (repoSource === 'github' && !githubUrl.trim()) {
+      setServerError('Enter a public GitHub repository URL to import.')
+      return
+    }
+
+    setImporting(true)
+    try {
+      const imported =
+        repoSource === 'zip'
+          ? await api.importZip(zipFile!)
+          : await api.importGitHub(githubUrl.trim())
+      setRepoPath(imported.repo_path)
+      setFieldErrors((current) => ({ ...current, repo_path: undefined }))
+      setServerError(null)
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : 'Failed to import repository.')
+    } finally {
+      setImporting(false)
+    }
+  }
+
   const validate = (): FieldErrors => {
     const errs: FieldErrors = {}
     if (!task.trim()) errs.task = 'Enter a task description explaining what the agent should solve.'
-    if (!repoPath.trim()) errs.repo_path = 'Enter an absolute path to a local repository directory.'
+    if (!repoPath.trim()) {
+      errs.repo_path =
+        repoSource === 'path'
+          ? 'Enter an absolute path to a local repository directory.'
+          : 'Import a repository before starting the run.'
+    }
     if (!model.trim()) errs.model = 'Enter a model identifier for the selected provider.'
 
     const steps = Number(maxSteps)
@@ -109,7 +148,13 @@ export function NewRun() {
     setFieldErrors(errs)
     const firstKey = Object.keys(errs)[0] as keyof FieldErrors | undefined
     if (firstKey) {
-      const target = formRef.current?.querySelector<HTMLElement>(`[name="${firstKey}"]`)
+      const fieldName =
+        firstKey === 'repo_path' && repoSource !== 'path'
+          ? repoSource === 'zip'
+            ? 'repo_zip'
+            : 'github_url'
+          : firstKey
+      const target = formRef.current?.querySelector<HTMLElement>(`[name="${fieldName}"]`)
       target?.focus()
       return
     }
@@ -195,24 +240,108 @@ export function NewRun() {
           </div>
 
           <div>
-            <label htmlFor="repo_path" className="block text-sm font-medium text-slate-200">
-              Repository path
+            <label htmlFor="repo_source" className="block text-sm font-medium text-slate-200">
+              Repository source
             </label>
-            <p id="repo-hint" className="mt-0.5 text-xs text-slate-400">
-              Absolute path visible to the harness backend (e.g. /demo_repos/seeded_repo inside Docker Compose).
-            </p>
-            <input
-              id="repo_path"
-              name="repo_path"
-              type="text"
-              required
-              aria-invalid={Boolean(fieldErrors.repo_path)}
-              aria-describedby={fieldErrors.repo_path ? 'repo-hint repo-error' : 'repo-hint'}
-              value={repoPath}
-              onChange={(e) => setRepoPath(e.target.value)}
-              placeholder="/path/to/repository"
-              className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-            />
+            <select
+              id="repo_source"
+              name="repo_source"
+              value={repoSource}
+              onChange={(e) => {
+                setRepoSource(e.target.value as RepositorySource)
+                setRepoPath('')
+                setFieldErrors((current) => ({ ...current, repo_path: undefined }))
+                setServerError(null)
+              }}
+              className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+            >
+              <option value="path">Repository path</option>
+              <option value="zip">Upload ZIP</option>
+              <option value="github">Public GitHub repository</option>
+            </select>
+
+            {repoSource === 'path' && (
+              <>
+                <p id="repo-hint" className="mt-1 text-xs text-slate-400">
+                  Absolute path visible to the harness backend (e.g. /demo_repos/seeded_repo inside Docker Compose).
+                </p>
+                <input
+                  id="repo_path"
+                  name="repo_path"
+                  type="text"
+                  required
+                  aria-invalid={Boolean(fieldErrors.repo_path)}
+                  aria-describedby={fieldErrors.repo_path ? 'repo-hint repo-error' : 'repo-hint'}
+                  value={repoPath}
+                  onChange={(e) => setRepoPath(e.target.value)}
+                  placeholder="/path/to/repository"
+                  className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                />
+              </>
+            )}
+
+            {repoSource === 'zip' && (
+              <>
+                <p id="repo-hint" className="mt-1 text-xs text-slate-400">
+                  Upload a ZIP archive up to 50 MB. It will be extracted into the harness workspace.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <input
+                    id="repo_zip"
+                    name="repo_zip"
+                    type="file"
+                    accept=".zip,application/zip"
+                    aria-invalid={Boolean(fieldErrors.repo_path)}
+                    aria-describedby={fieldErrors.repo_path ? 'repo-hint repo-error' : 'repo-hint'}
+                    onChange={(e) => setZipFile(e.target.files?.[0] ?? null)}
+                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 file:mr-3 file:rounded-md file:border-0 file:bg-slate-800 file:px-3 file:py-1 file:text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleImportRepository}
+                    disabled={importing || !zipFile}
+                    className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-sm font-medium text-sky-300 transition hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {importing ? 'Importing…' : 'Import ZIP'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {repoSource === 'github' && (
+              <>
+                <p id="repo-hint" className="mt-1 text-xs text-slate-400">
+                  Import a public repository from github.com over HTTPS.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <input
+                    id="github_url"
+                    name="github_url"
+                    type="url"
+                    aria-invalid={Boolean(fieldErrors.repo_path)}
+                    aria-describedby={fieldErrors.repo_path ? 'repo-hint repo-error' : 'repo-hint'}
+                    value={githubUrl}
+                    onChange={(e) => setGithubUrl(e.target.value)}
+                    placeholder="https://github.com/owner/repository"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleImportRepository}
+                    disabled={importing || !githubUrl.trim()}
+                    className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-sm font-medium text-sky-300 transition hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {importing ? 'Importing…' : 'Import from GitHub'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {repoPath && repoSource !== 'path' && (
+              <p className="mt-2 break-all text-xs text-emerald-300">
+                Imported repository: <span className="font-mono">{repoPath}</span>
+              </p>
+            )}
             {fieldErrors.repo_path && (
               <p id="repo-error" className="mt-1 text-xs text-rose-300">
                 Error: {fieldErrors.repo_path}
@@ -391,7 +520,7 @@ export function NewRun() {
           <div className="flex items-center justify-end gap-3 border-t border-slate-800 pt-4">
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || importing}
               className="rounded-lg bg-sky-500 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? 'Starting Sandbox...' : 'Run Agent'}

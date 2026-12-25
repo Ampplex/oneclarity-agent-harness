@@ -57,9 +57,11 @@ export function formatErrorDetail(detail: unknown): string {
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers)
+  if (!(init?.body instanceof FormData)) headers.set('Content-Type', 'application/json')
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers,
   })
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`
@@ -82,6 +84,19 @@ export const api = {
     requestJson<CostEstimate>('/api/runs/estimate', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  importZip: (file: File) => {
+    const body = new FormData()
+    body.append('file', file)
+    return requestJson<{ repo_path: string; repo_name: string }>('/api/repositories/import/zip', {
+      method: 'POST',
+      body,
+    })
+  },
+  importGitHub: (url: string) =>
+    requestJson<{ repo_path: string; repo_name: string }>('/api/repositories/import/github', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
     }),
   createRun: (payload: {
     task: string

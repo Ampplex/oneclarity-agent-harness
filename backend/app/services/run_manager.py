@@ -68,6 +68,7 @@ class RunManager:
             src,
             dest,
             ignore=shutil.ignore_patterns(".venv", "node_modules", "__pycache__", ".pytest_cache"),
+            symlinks=True,
         )
         # Ensure plain folders without .git still produce live diffs inside the UI.
         if not (dest / ".git").exists():
@@ -98,9 +99,13 @@ class RunManager:
                 os.chmod(dest, 0o777)
                 for root, dirs, files in os.walk(dest):
                     for d in dirs:
-                        os.chmod(os.path.join(root, d), 0o777)
+                        path = os.path.join(root, d)
+                        if not os.path.islink(path):
+                            os.chmod(path, 0o777)
                     for f in files:
-                        os.chmod(os.path.join(root, f), 0o666)
+                        path = os.path.join(root, f)
+                        if not os.path.islink(path):
+                            os.chmod(path, 0o666)
             except OSError:
                 pass
         return dest, subpath
