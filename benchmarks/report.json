@@ -1,0 +1,180 @@
+{
+  "batch_id": "tb21_qwen3_coder_480b",
+  "primary_harness": "oneclarity",
+  "harnesses": {
+    "mini-swe-agent": {
+      "passed": 14,
+      "total": 30,
+      "trials": 30,
+      "solve_rate": 0.4666666666666667,
+      "ci95": [
+        0.30232388795369436,
+        0.6385770050304025
+      ],
+      "solve_rate_ci95": [
+        0.30232388795369436,
+        0.6385770050304025
+      ],
+      "cost_per_attempt": 0.20513034000000002,
+      "cost_per_solved": 0.4395650142857143,
+      "median_steps": 27.5,
+      "median_tokens": {
+        "input": 191558,
+        "cached": 0,
+        "output": 5363
+      },
+      "time_sec": {
+        "median": 498.19519,
+        "p90": 1060.3150078
+      },
+      "failure_causes": {
+        "wrong fix": 0,
+        "context lost": 0,
+        "tool error": 0,
+        "budget": 1,
+        "false \"done\"": 15
+      }
+    },
+    "oneclarity": {
+      "passed": 13,
+      "total": 30,
+      "trials": 30,
+      "solve_rate": 0.43333333333333335,
+      "ci95": [
+        0.27377485469947366,
+        0.6080269312687199
+      ],
+      "solve_rate_ci95": [
+        0.27377485469947366,
+        0.6080269312687199
+      ],
+      "cost_per_attempt": 0.15094011000000002,
+      "cost_per_solved": 0.3483233307692308,
+      "median_steps": 27.0,
+      "median_tokens": {
+        "input": 228755,
+        "cached": 0,
+        "output": 3655
+      },
+      "time_sec": {
+        "median": 221.8787405,
+        "p90": 909.0987043
+      },
+      "failure_causes": {
+        "wrong fix": 0,
+        "context lost": 0,
+        "tool error": 0,
+        "budget": 6,
+        "false \"done\"": 11
+      }
+    },
+    "pi": {
+      "passed": 11,
+      "total": 30,
+      "trials": 30,
+      "solve_rate": 0.36666666666666664,
+      "ci95": [
+        0.21873920712263448,
+        0.5448643648137528
+      ],
+      "solve_rate_ci95": [
+        0.21873920712263448,
+        0.5448643648137528
+      ],
+      "cost_per_attempt": 0.37583023499999996,
+      "cost_per_solved": 1.02499155,
+      "median_steps": 23.0,
+      "median_tokens": {
+        "input": 197103,
+        "cached": 0,
+        "output": 3760
+      },
+      "time_sec": {
+        "median": 335.176336,
+        "p90": 1121.6024905000013
+      },
+      "failure_causes": {
+        "wrong fix": 0,
+        "context lost": 0,
+        "tool error": 2,
+        "budget": 0,
+        "false \"done\"": 17
+      }
+    }
+  },
+  "paired_95_ci": {
+    "oneclarity_vs_mini-swe-agent": {
+      "n_paired_tasks": 30,
+      "only_ours_solved": [
+        "code-from-image"
+      ],
+      "only_baseline_solved": [
+        "model-extraction-relu-logits",
+        "query-optimize"
+      ],
+      "solve_rate_difference_a_minus_b": {
+        "estimate": -0.03333333333333333,
+        "ci95": [
+          -0.13333333333333336,
+          0.06666666666666671
+        ]
+      },
+      "cost_per_attempt_difference_a_minus_b": {
+        "estimate": -0.05419023,
+        "ci95": [
+          -0.12772244775000002,
+          0.012519429750000019
+        ]
+      },
+      "cost_per_solved_difference_a_minus_b": {
+        "estimate": -0.09124168351648354,
+        "ci95": [
+          -0.33989219531250003,
+          0.10067006965909082
+        ],
+        "valid_bootstrap_samples": 10000
+      },
+      "verdict": "No clear difference"
+    },
+    "oneclarity_vs_pi": {
+      "n_paired_tasks": 30,
+      "only_ours_solved": [
+        "code-from-image",
+        "constraints-scheduling",
+        "custom-memory-heap-crash",
+        "fix-code-vulnerability",
+        "headless-terminal"
+      ],
+      "only_baseline_solved": [
+        "adaptive-rejection-sampler",
+        "model-extraction-relu-logits",
+        "query-optimize"
+      ],
+      "solve_rate_difference_a_minus_b": {
+        "estimate": 0.06666666666666667,
+        "ci95": [
+          -0.10000000000000003,
+          0.26666666666666666
+        ]
+      },
+      "cost_per_attempt_difference_a_minus_b": {
+        "estimate": -0.224890125,
+        "ci95": [
+          -0.533488582875,
+          -0.022541304375000005
+        ]
+      },
+      "cost_per_solved_difference_a_minus_b": {
+        "estimate": -0.6766682192307691,
+        "ci95": [
+          -2.1868227692678572,
+          -0.060334468701923154
+        ],
+        "valid_bootstrap_samples": 10000
+      },
+      "verdict": "Cheaper"
+    }
+  },
+  "bootstrap_samples": 10000,
+  "seed": 42
+}

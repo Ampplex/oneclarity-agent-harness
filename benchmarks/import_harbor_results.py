@@ -8,6 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+MINI_SWE_FINAL_SUBMISSION_MARKER = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+
+
 def json_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
@@ -117,7 +120,9 @@ def failure_diagnostics(
     agent_steps = [step for step in steps if step.get("source") == "agent"]
     if agent_steps:
         final_step = agent_steps[-1]
-        final_agent_declared_done = not (final_step.get("tool_calls") or [])
+        final_agent_declared_done = (
+            final_agent_declared_done or agent_declared_done(final_step)
+        )
         test_call_ids: set[str] = set()
         for step in agent_steps:
             for call in step.get("tool_calls") or []:
@@ -231,6 +236,19 @@ def trial_steps(trial_dir: Path) -> list[dict[str, Any]]:
     data = json.loads(path.read_text(encoding="utf-8"))
     steps = data.get("steps", [])
     return steps if isinstance(steps, list) else []
+
+
+def agent_declared_done(final_step: dict[str, Any]) -> bool:
+    tool_calls = final_step.get("tool_calls") or []
+    if not tool_calls:
+        return True
+    return any(
+        call.get("function_name") == "bash"
+        and MINI_SWE_FINAL_SUBMISSION_MARKER
+        in str((call.get("arguments") or {}).get("command") or "")
+        for call in tool_calls
+        if isinstance(call, dict)
+    )
 
 
 def command_is_test(command: str) -> bool:

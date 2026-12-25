@@ -67,6 +67,49 @@ class ImportHarborResultsTests(unittest.TestCase):
             }
             self.assertEqual(get_reward(result, trial_dir), (False, "context lost", "ValidationException"))
 
+    def test_mini_swe_submission_marker_counts_as_declared_completion(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            trial_dir = Path(temp_dir)
+            (trial_dir / "agent").mkdir()
+            trajectory_path = trial_dir / "agent" / "trajectory.json"
+            trajectory_path.write_text(
+                json.dumps(
+                    {
+                        "steps": [
+                            {
+                                "source": "agent",
+                                "message": "Submitting my final result.",
+                                "tool_calls": [
+                                    {
+                                        "function_name": "bash",
+                                        "arguments": {
+                                            "command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                                        },
+                                    }
+                                ],
+                                "observation": {
+                                    "results": [
+                                        {
+                                            "extra": {"is_error": False},
+                                            "content": "action was not executed",
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                )
+            )
+            result = {
+                "reward_valid": True,
+                "verifier_result": {"rewards": {"reward": 0.0}},
+            }
+            self.assertEqual(get_reward(result, trial_dir), (False, 'false "done"', None))
+            trajectory = json.loads(trajectory_path.read_text())
+            trajectory["steps"][0]["tool_calls"][0]["arguments"]["command"] = "echo finished"
+            trajectory_path.write_text(json.dumps(trajectory))
+            self.assertEqual(get_reward(result, trial_dir), (False, "wrong fix", None))
+
     def test_only_final_unrecovered_tool_error_uses_tool_error_bucket(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             trial_dir = Path(temp_dir)
