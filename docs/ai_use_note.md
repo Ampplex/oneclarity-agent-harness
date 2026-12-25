@@ -1,15 +1,24 @@
-# AI-use note
+# AI-Use Note
 
-AI assistance was used to inspect the assignment and repository, implement and refine the Python harness and benchmark utilities, add focused tests, and draft these notes. Recent AI-assisted changes include Bedrock transient-error retries, Qwen3-Coder pricing and cache-marker handling, the general contract-checking system prompt, the Harbor smoke runner, Oracle task selection, and provider tests. No agent framework was used for the control loop.
+## Ownership and tools
 
-The owner supplied the assignment and selected Qwen3-Coder on AWS Bedrock, configured the existing local credential source, and authorized the live tests and smoke runs. Credential values were loaded in-process and were not printed, copied into source, or committed.
+I designed the harness architecture, selected Qwen3-Coder-480B on AWS Bedrock, set the evaluation method, and ran and monitored the 90 Terminal-Bench 2.1 trials. **Gemini Hydrogen Antigravity CLI** was the AI coding assistant used during implementation and analysis. **Copilot CLI** assisted with this final documentation revision and cross-check against local artifacts. Claude Code and Codex were benchmark candidates discussed in the report, not the AI coding assistants used for this project. No agent framework was used for the control loop.
 
-Checks performed:
+Credentials were loaded from local environment configuration. Values were not printed, copied into source, or committed.
 
-- The focused Bedrock/provider test file passed: 10 tests.
-- The benchmark importer and analysis tests passed: 10 tests total. The paired cost-per-solved regression case explicitly asserts `oneclarity - pi = -$1.335` on its three-task fixture.
-- Live Qwen Bedrock Pass #1 and Pass #4 passed; Pass #4 compacted the context five times.
-- Harbor Terminal-Bench 2.1 smoke results on the same `kv-store-grpc` task: OneClarity passed its single retest after initially failing; Pi passed 1/1; mini-swe-agent passed 1/1 after its setup timeout was doubled.
-- The smoke traces and held-out verifier output were inspected. The first OneClarity failure was a protobuf request-field mismatch (`val` vs. expected `value`), not a repository-access or server-start failure.
+## AI-assisted work and verification
 
-These are focused and smoke checks, not the final benchmark. The deterministic seed-42 sample from Harbor's `terminal-bench/terminal-bench-2-1` dataset is complete: 35 of 40 candidates passed Oracle, and the first 30 passing tasks are frozen with per-task SHA-256 references in `benchmarks/selected_tasks.json`. Seven trials that failed because the Docker daemon was unavailable and three unfinished trials were rerun after the laptop restart; all ten reruns passed. The five exclusions were two verifier timeouts, one Oracle reward 0, one Oracle process error, and one environment-start timeout. An initial OneClarity v1 sweep was stopped after 11 tasks (2 passed, 9 failed) when trace review exposed 35-step and 480-second limits, short command timeouts, and an absolute-path handling issue. The clean v2 uses Harbor-only caps of 80 steps, 840 seconds, $1.00, and a 120-second default/300-second maximum command timeout, with the three-identical-call guard retained. Local/UI limits remain unchanged. The task set remains unchanged; v1 results are archived separately. The final report must use the complete per-task traces and failures and must not describe smoke outcomes as benchmark conclusions.
+| Area | AI assistance | How I checked it |
+|---|---|---|
+| Agent loop, tools, sandbox, persistence | Scaffolding and refinement of `AgentLoop`, Pydantic schemas, Docker/Harbor backends, context compaction, and SQLite checkpoints. | Reviewed loop transitions and tool/result pairing; exercised multi-step work, compaction, permission rejection, budget stopping, and `SIGKILL` resume. |
+| Bedrock provider | Converse integration, Qwen pricing/cache-marker handling, and focused tests. | 10 provider/Bedrock tests passed; audited live Qwen passes and normalized token-cost math against published rates. |
+| UI and streaming | FastAPI endpoints, event streaming, and the four React screens. | Verified the Compose UI against a disposable snapshot of `harness.db` containing the 90 real benchmark rows: all screens rendered, all 90 trace links resolved, and an active no-cost mock-provider run retained status/history across browser refresh. The mock run was not part of the benchmark rows; the source database remained unchanged. |
+| Benchmark utilities | Task selection, Harbor importer, paired analysis, and regression tests. | 9 importer tests passed; paired analysis tests checked task-level comparisons. Audited raw trajectories and usage against SQLite rows. |
+| Documentation | Drafting, restructuring, and factual consistency review. | Checked report metrics, task names, retry records, confidence intervals, and paths against `harness.db`, `benchmarks/report.json`, and raw Harbor artifacts. |
+
+## Human review caught these issues
+
+1. **Smoke-test root cause:** The initial `kv-store-grpc` OneClarity failure was a protobuf field mismatch (`val` vs. expected `value`), not a sandbox/server-start failure. I rejected a task-specific prompt hack, added a general exact-contract/end-to-end instruction, and confirmed the permitted retest passed.
+2. **Cap/path calibration:** An initial 11-task run (2 passed, 9 failed) exposed tight limits and an absolute-path validation bug. Harbor-only limits and workspace-bound path handling were adjusted before freezing runtime commit `2185f80`; that partial run was kept separate.
+3. **Outlier cost accounting:** Before comparing cost, I reconciled Pi's `circuit-fibsqrt` and `mini-swe-agent`'s `caffe-cifar-10` across raw `result.json`, usage totals, trajectories, and SQLite. This confirmed the outlier cost and showed Pi had lower median input tokens, avoiding an incorrect typical-token-efficiency claim.
+4. **Importer completion classification:** The initial mini-swe-agent failure-bucket split showed its `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` sentinel was not recognized as completion. I corrected the importer, added a regression test that distinguishes the sentinel from ordinary Bash calls, re-imported the same clean trials, and regenerated the report without changing the frozen runtime.
