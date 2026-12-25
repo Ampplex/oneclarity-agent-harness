@@ -16,7 +16,7 @@ Open [http://localhost:3000](http://localhost:3000). On first boot, the backend 
 
 The [v1-frozen-benchmark release](https://github.com/Ampplex/oneclarity-agent-harness/releases/tag/v1-frozen-benchmark) provides the database seed and full raw Harbor jobs. The seed includes all 90 benchmark attempts and linked traces; the archive includes all raw attempts, failures, and retries. The compact 90-row result table is tracked in [`benchmarks/raw_results.csv`](benchmarks/raw_results.csv).
 
-The same 30 frozen task IDs are listed in [`benchmarks/selected_tasks.json`](benchmarks/selected_tasks.json), the benchmark report, and design note: `constraints-scheduling`, `headless-terminal`, `gcode-to-text`, `fix-code-vulnerability`, `custom-memory-heap-crash`, `configure-git-webserver`, `query-optimize`, `code-from-image`, `sam-cell-seg`, `openssl-selfsigned-cert`, `build-pmars`, `vulnerable-secret`, `sqlite-db-truncate`, `fix-git`, `pypi-server`, `sparql-university`, `feal-linear-cryptanalysis`, `nginx-request-logging`, `train-fasttext`, `path-tracing`, `video-processing`, `adaptive-rejection-sampler`, `dna-assembly`, `make-doom-for-mips`, `dna-insert`, `circuit-fibsqrt`, `write-compressor`, `model-extraction-relu-logits`, `polyglot-rust-c`, and `caffe-cifar-10`.
+The 30 frozen task IDs are listed in [`benchmarks/selected_tasks.json`](benchmarks/selected_tasks.json), this README, and the [benchmark report](docs/benchmark_report.md); the [design note](docs/design_note.md) links to the canonical task list.
 
 | Release asset | Size | SHA-256 |
 |---|---:|---|
