@@ -16,6 +16,7 @@ services:
       - HARNESS_WORKSPACE_VOLUME=oneclarity_workspaces
       - HARNESS_WORKSPACES_ROOT=/workspace
       - HARNESS_DB_PATH=/data/harness.db
+      - SKIP_SEED_DOWNLOAD=${SKIP_SEED_DOWNLOAD:-0}
       - SANDBOX_IMAGE=oneclarity-sandbox:latest
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
