@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import httpx
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 
 from app.config import compute_cost_usd
 from app.models.anthropic_provider import AnthropicProvider
@@ -152,6 +153,103 @@ async def test_bedrock_api_key_retries_without_rejected_cache_point(monkeypatch)
     assert all("cachePoint" not in block for block in requests[1]["system"])
     assert provider.enable_prompt_cache is False
     assert result.text == "hello"
+
+
+@pytest.mark.parametrize("error_type", [httpx.ConnectError, httpx.ReadTimeout])
+@pytest.mark.asyncio
+async def test_bedrock_api_key_retries_httpx_transport_errors(monkeypatch, error_type):
+    monkeypatch.setenv("BEDROCK_API_KEY", "test-bedrock-key")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "")
+    provider = BedrockProvider(enable_prompt_cache=False)
+    provider.max_retries = 1
+    provider.retry_base_seconds = 0.001
+    provider.retry_max_seconds = 0.001
+    calls = 0
+
+    class FakeResponse:
+        is_error = False
+
+        def json(self):
+            return {
+                "output": {"message": {"content": [{"text": "ok"}]}},
+                "usage": {},
+                "stopReason": "end_turn",
+            }
+
+    def fake_post(url, *, headers, json, timeout):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise error_type("temporary transport failure")
+        return FakeResponse()
+
+    async def no_wait(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.models.bedrock_provider.httpx.post", fake_post)
+    monkeypatch.setattr("app.models.bedrock_provider.asyncio.sleep", no_wait)
+    response = await provider.generate(
+        messages=[{"role": "user", "content": "Hi"}],
+        tools=[],
+        model="qwen.qwen3-coder-480b-a35b-v1:0",
+        system_prompt="Be helpful.",
+    )
+
+    assert calls == 2
+    assert response.text == "ok"
+
+
+@pytest.mark.asyncio
+async def test_bedrock_iam_retries_endpoint_connection_error(monkeypatch):
+    monkeypatch.setenv("BEDROCK_API_KEY", "")
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret-key")
+    provider_client = type("Client", (), {})()
+    calls = 0
+
+    def intermittent_failure(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise EndpointConnectionError(endpoint_url="https://bedrock.example")
+        return {
+            "output": {"message": {"content": [{"text": "ok"}]}},
+            "usage": {},
+            "stopReason": "end_turn",
+        }
+
+    provider_client.converse = intermittent_failure
+
+    class FakeSession:
+        def client(self, service_name: str):
+            assert service_name == "bedrock-runtime"
+            return provider_client
+
+    monkeypatch.setattr(
+        "app.models.bedrock_provider.boto3.Session",
+        lambda **kwargs: FakeSession(),
+    )
+
+    async def no_wait(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.models.bedrock_provider.asyncio.sleep", no_wait)
+    provider = BedrockProvider(enable_prompt_cache=False)
+    assert provider.bedrock_api_key is None
+    provider.max_retries = 1
+    provider.retry_base_seconds = 0.001
+    provider.retry_max_seconds = 0.001
+    response = await provider.generate(
+        messages=[{"role": "user", "content": "Hi"}],
+        tools=[],
+        model="qwen.qwen3-coder-480b-a35b-v1:0",
+        system_prompt="Be helpful.",
+    )
+
+    assert calls == 2
+    assert response.text == "ok"
 
 
 def test_bedrock_aws_iam_sentinel_uses_boto3_credentials(monkeypatch):

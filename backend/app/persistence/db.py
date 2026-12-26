@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     messages_json TEXT NOT NULL,
     compaction_cursor INTEGER NOT NULL DEFAULT 0,
     action_hashes_json TEXT NOT NULL DEFAULT '[]',
+    elapsed_seconds REAL NOT NULL DEFAULT 0.0,
     updated_at TEXT NOT NULL,
     FOREIGN KEY(run_id) REFERENCES runs(run_id)
 );
@@ -99,6 +100,12 @@ class TraceStore:
     async def init(self) -> None:
         async with aiosqlite.connect(self.db_path) as db:
             await db.executescript(SCHEMA_SQL)
+            async with db.execute("PRAGMA table_info(checkpoints)") as cursor:
+                columns = {row[1] for row in await cursor.fetchall()}
+            if "elapsed_seconds" not in columns:
+                await db.execute(
+                    "ALTER TABLE checkpoints ADD COLUMN elapsed_seconds REAL NOT NULL DEFAULT 0.0"
+                )
             await db.commit()
 
     async def create_run(
@@ -217,6 +224,7 @@ class TraceStore:
         messages: list[dict[str, Any]],
         compaction_cursor: int = 0,
         action_hashes: list[str] | None = None,
+        elapsed_seconds: float = 0.0,
     ) -> None:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA foreign_keys=ON;")
@@ -224,14 +232,15 @@ class TraceStore:
                 """
                 INSERT INTO checkpoints (
                     run_id, last_committed_step, messages_json,
-                    compaction_cursor, action_hashes_json, updated_at
+                    compaction_cursor, action_hashes_json, elapsed_seconds, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     last_committed_step = excluded.last_committed_step,
                     messages_json = excluded.messages_json,
                     compaction_cursor = excluded.compaction_cursor,
                     action_hashes_json = excluded.action_hashes_json,
+                    elapsed_seconds = excluded.elapsed_seconds,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -240,6 +249,7 @@ class TraceStore:
                     json.dumps(messages),
                     compaction_cursor,
                     json.dumps(action_hashes or []),
+                    max(0.0, float(elapsed_seconds)),
                     utc_now(),
                 ),
             )

@@ -23,13 +23,13 @@ The harness retains the reference architecture, extending the sandbox into a dua
 | Per-turn trimming / early compaction | Can disrupt prompt caching; HarnessTax found early compaction can raise cost and reduce success. |
 | Polling / external trace database | WebSockets and SQLite WAL keep live updates self-contained. |
 
-## Known weaknesses and next steps
+## Known weaknesses, v2 ablation, and next steps
 
-Frozen Harbor caps (80 steps, 840 seconds because `AgentContext` omits per-task timeouts, $1.00, and 120/300-second command timeouts) replaced tighter 35-step / 480-second caps from an archived 11-task run; local/UI limits were unchanged. Weaknesses in frozen runtime `2185f80`:
+Frozen Harbor caps (80 steps, 840s fallback since `AgentContext` omits task timeouts, $1.00, 120s/300s cmd timeout) replaced 35-step / 480s caps from an archived 11-task run; local/UI limits were unchanged. Weaknesses in `2185f80`:
 
-1. **Timeout and transport:** The 840-second cap checks between turns (three builds ran 878-944 seconds); Bedrock lacked DNS/connectivity backoff (10 raw transport exceptions).
-2. **Input overhead:** Median input was 228,755 tokens/task vs. 197,103 (Pi) and 191,558 (`mini-swe-agent`); uncached context bills at full rate.
-3. **Heuristics and test-free repos:** Harbor has no pre-stop self-check gate when test detection is disabled (11 `false "done"` classifications). Compaction can drop nuance; `len(json)//4` estimates tokens with 10-25% variance; regex permissions are not a shell AST parser; loop hashing misses three-step cycles; `start_monotonic` resets on resume.
-4. **Evaluation scope:** One run/task at concurrency 1 on an 8 GB Apple Silicon host widens confidence intervals; omitting the Claude/GPT baseline is a documented departure.
+1. **Timeouts & transport:** Checked 840s between turns (three builds hit 878-944s) and lacked Bedrock retry backoff (10 raw transport exceptions).
+2. **Input overhead at 0% caching:** Median input was 228,755 tokens/task vs. 197,103 (Pi) and 191,558 (`mini-swe-agent`); uncached context bills at full rate.
+3. **Heuristics & test-free repos:** Harbor disables test auto-detection with no pre-stop self-check gate (11 `false "done"` misses). Deterministic compaction drops nuance, `len(json)//4` has ~10-25% variance, regex permissions are not an AST parser, and loop hashing misses 3-step cycles.
+4. **Evaluation scope:** Concurrency 1, 1x/task on an 8 GB Mac widens CIs; omitting the Claude/GPT baseline is a documented departure under Bedrock Qwen3-Coder.
 
-**Next steps (v2, separate from frozen v1):** Test a ~2K-token head/tail cap and stale-output masking when prompt caching is unsupported; add a pre-stop self-check nudge; clamp shell timeouts to remaining budget; persist elapsed time across resume; add Bedrock backoff; then ablate v2 on the same 30 tasks.
+**v2 ablation (`6badc48`) & next steps:** Testing Bedrock backoff, active timeout clamping, persisted resume time, stale-output masking, and a one-shot self-check nudge cut exceptions (10 to 0), stopped wall-clock overshoots, and lowered median input (183,776), but regressed solves to 9/30 ($4.47 total, $0.497/solved). Only the reliability fixes were ported to `main`; next steps are isolated self-check tuning and cross-run memory.

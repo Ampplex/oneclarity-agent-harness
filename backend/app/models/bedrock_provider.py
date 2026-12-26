@@ -8,7 +8,13 @@ from urllib.parse import quote
 
 import boto3
 import httpx
-from botocore.exceptions import ClientError
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
 
 from app.models.base import BaseModelProvider, ModelResponse, TokenUsage, ToolCall
 
@@ -278,17 +284,34 @@ class BedrockProvider(BaseModelProvider):
         tools: list[dict[str, Any]],
         with_cache: bool,
     ) -> dict[str, Any]:
-        retryable = {
+        retryable_transport_errors = (
+            EndpointConnectionError,
+            ConnectTimeoutError,
+            ReadTimeoutError,
+            ConnectionClosedError,
+            httpx.TransportError,
+            TimeoutError,
+        )
+        retryable_codes = {
             "ThrottlingException",
             "TooManyRequestsException",
-            "ServiceUnavailableException",
-            "ModelTimeoutException",
+            "RequestTimeout",
             "RequestTimeoutException",
+            "ModelTimeoutException",
+            "ServiceUnavailableException",
+            "InternalServerException",
             "429",
+            "500",
+            "502",
             "503",
             "504",
+            "HTTP429",
+            "HTTP500",
+            "HTTP502",
+            "HTTP503",
+            "HTTP504",
         }
-        last_exc: ClientError | None = None
+        last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
                 return await asyncio.to_thread(
@@ -299,13 +322,17 @@ class BedrockProvider(BaseModelProvider):
                     tools,
                     with_cache,
                 )
-            except ClientError as exc:
-                code = str(exc.response.get("Error", {}).get("Code", "")).rsplit("#", 1)[-1]
-                if code not in retryable or attempt >= self.max_retries:
+            except retryable_transport_errors as exc:
+                if attempt >= self.max_retries:
                     raise
                 last_exc = exc
-                base = min(self.retry_base_seconds * (2**attempt), self.retry_max_seconds)
-                await asyncio.sleep(base * (0.75 + random.random() * 0.5))
+            except ClientError as exc:
+                code = str(exc.response.get("Error", {}).get("Code", "")).rsplit("#", 1)[-1]
+                if code not in retryable_codes or attempt >= self.max_retries:
+                    raise
+                last_exc = exc
+            base = min(self.retry_base_seconds * (2**attempt), self.retry_max_seconds)
+            await asyncio.sleep(base * (0.75 + random.random() * 0.5))
         if last_exc is not None:
             raise last_exc
         raise RuntimeError("Bedrock retry loop exited without a response.")

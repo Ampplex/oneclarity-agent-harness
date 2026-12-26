@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable
 
 from app.config import compute_cost_usd
 from app.context.manager import ContextManager
-from app.core.budget import BudgetManager
+from app.core.budget import BudgetManager, StopDecision
 from app.core.permissions import PermissionPolicy
 from app.models.base import BaseModelProvider
 from app.persistence.db import TraceStore, utc_now
@@ -241,6 +241,7 @@ class AgentLoop:
             messages,
             compaction_cursor=compactions,
             action_hashes=budget.action_hashes,
+            elapsed_seconds=budget.elapsed_seconds,
         )
         await self.store.update_run_progress(run_id, budget.total_cost_usd, status=status)
         return RunSummary(
@@ -309,6 +310,7 @@ class AgentLoop:
         start_step = int(checkpoint["last_committed_step"]) if checkpoint else 0
         compactions = int(checkpoint["compaction_cursor"]) if checkpoint else 0
         action_hashes = json.loads(checkpoint["action_hashes_json"]) if checkpoint else []
+        elapsed_seconds = float(checkpoint.get("elapsed_seconds") or 0.0) if checkpoint else 0.0
 
         prior_events = await self.store.get_events(run_id)
         prior_tool_calls = sum(
@@ -325,6 +327,7 @@ class AgentLoop:
             max_cost_usd=float(run_row["max_cost_usd"]),
             max_seconds=int(run_row["max_seconds"]),
             max_identical_actions=self.max_identical_actions,
+            elapsed_seconds=elapsed_seconds,
         )
         budget.steps_taken = start_step
         budget.total_cost_usd = float(run_row["total_cost_usd"])
@@ -514,7 +517,12 @@ class AgentLoop:
                     }
                 )
                 await self.store.save_checkpoint(
-                    run_id, step, messages, compaction_cursor=compactions, action_hashes=budget.action_hashes
+                    run_id,
+                    step,
+                    messages,
+                    compaction_cursor=compactions,
+                    action_hashes=budget.action_hashes,
+                    elapsed_seconds=budget.elapsed_seconds,
                 )
                 if self.on_step_committed is not None:
                     await self.on_step_committed(step)
@@ -582,7 +590,32 @@ class AgentLoop:
                             },
                         )
 
-                result = await self.tools.execute(tc.name, tc.arguments)
+                mid_limit = budget.check_time_limit()
+                if mid_limit.should_stop:
+                    loop_stop = mid_limit
+                    break
+
+                max_timeout_sec = None
+                if tc.name == "run_command":
+                    remaining = budget.remaining_seconds()
+                    clamp_sec = int(remaining) - 5
+                    if clamp_sec < 5:
+                        loop_stop = StopDecision(
+                            should_stop=True,
+                            status="STOPPED_BUDGET",
+                            reason=(
+                                "Budget exhausted: fewer than 10 seconds remain; "
+                                "did not start another command."
+                            ),
+                        )
+                        break
+                    max_timeout_sec = clamp_sec
+
+                result = await self.tools.execute(
+                    tc.name,
+                    tc.arguments,
+                    max_timeout_sec=max_timeout_sec,
+                )
                 tool_calls_executed += 1
 
                 await self._emit_event(
@@ -653,7 +686,12 @@ class AgentLoop:
                 )
 
             await self.store.save_checkpoint(
-                run_id, step, messages, compaction_cursor=compactions, action_hashes=budget.action_hashes
+                run_id,
+                step,
+                messages,
+                compaction_cursor=compactions,
+                action_hashes=budget.action_hashes,
+                elapsed_seconds=budget.elapsed_seconds,
             )
             if self.on_step_committed is not None:
                 await self.on_step_committed(step)
