@@ -93,7 +93,12 @@ class ToolRegistry:
             for name, (model_cls, _) in self._handlers.items()
         ]
 
-    async def execute(self, name: str, raw_args: Any) -> ToolResult:
+    async def execute(
+        self,
+        name: str,
+        raw_args: Any,
+        max_timeout_sec: int | None = None,
+    ) -> ToolResult:
         if name not in self._handlers:
             return ToolResult(ok=False, output=f"Unknown tool '{name}'. Available: {list(self._handlers)}")
         if not isinstance(raw_args, dict):
@@ -105,6 +110,10 @@ class ToolRegistry:
         except ValidationError as exc:
             errors = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
             return ToolResult(ok=False, output=f"Invalid arguments for '{name}': {errors}")
+
+        if name == "run_command" and max_timeout_sec is not None:
+            timeout_sec = max(1, min(parsed.timeout_sec, max_timeout_sec))
+            parsed = model_cls.model_validate({**parsed.model_dump(), "timeout_sec": timeout_sec})
 
         try:
             return await handler(parsed)

@@ -32,15 +32,17 @@ class OneClarityHarborAgent(BaseAgent):
         max_steps: int = 80,
         max_cost_usd: float = 1.00,
         max_seconds: int = 840,
+        max_self_check_nudges: int = 1,
         **kwargs: Any,
     ) -> None:
         super().__init__(logs_dir=logs_dir, model_name=model_name, **kwargs)
         self.max_steps = int(max_steps)
         self.max_cost_usd = float(max_cost_usd)
         self.max_seconds = int(max_seconds)
+        self.max_self_check_nudges = int(max_self_check_nudges)
 
     def version(self) -> str | None:
-        return "0.1.0"
+        return "0.2.0"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         return None
@@ -88,6 +90,7 @@ class OneClarityHarborAgent(BaseAgent):
             max_identical_actions=3,
             permission_mode="autonomous",
             verifier=Verifier(test_command=None, auto_detect=False),
+            max_self_check_nudges=self.max_self_check_nudges,
         )
 
         summary = await loop.run(task=instruction)
@@ -105,6 +108,8 @@ class OneClarityHarborAgent(BaseAgent):
                 "status": summary.status,
                 "steps": summary.steps,
                 "stop_reason": summary.stop_reason,
+                "compactions": summary.compactions,
+                "harness_version": self.version(),
                 "trace_db": str(trace_db),
             }
         )

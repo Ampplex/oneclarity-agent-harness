@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable
 
 from app.config import compute_cost_usd
 from app.context.manager import ContextManager
-from app.core.budget import BudgetManager
+from app.core.budget import BudgetManager, StopDecision
 from app.core.permissions import PermissionPolicy
 from app.models.base import BaseModelProvider
 from app.persistence.db import TraceStore, utc_now
@@ -57,6 +57,8 @@ class AgentLoop:
         permission_mode: str = "interactive",
         approval_poll_interval: float = 0.2,
         approval_timeout_sec: float = 300.0,
+        max_self_check_nudges: int = 0,
+        warn_at_budget_ratio: float = 0.85,
         on_step_committed: Callable[[int], Awaitable[None]] | None = None,
         on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
@@ -74,6 +76,12 @@ class AgentLoop:
         self.permission_policy = PermissionPolicy(mode=permission_mode)
         self.approval_poll_interval = approval_poll_interval
         self.approval_timeout_sec = approval_timeout_sec
+        if max_self_check_nudges < 0:
+            raise ValueError("max_self_check_nudges must be non-negative.")
+        if not 0 < warn_at_budget_ratio < 1:
+            raise ValueError("warn_at_budget_ratio must be between 0 and 1.")
+        self.max_self_check_nudges = max_self_check_nudges
+        self.warn_at_budget_ratio = warn_at_budget_ratio
         self.on_step_committed = on_step_committed
         self.on_event = on_event
 
@@ -225,6 +233,8 @@ class AgentLoop:
         budget: BudgetManager,
         messages: list[dict[str, Any]],
         compactions: int,
+        self_check_nudges_used: int,
+        budget_warning_sent: bool,
         total_input_tokens: int,
         total_cached_tokens: int,
         total_output_tokens: int,
@@ -241,6 +251,9 @@ class AgentLoop:
             messages,
             compaction_cursor=compactions,
             action_hashes=budget.action_hashes,
+            elapsed_seconds=budget.elapsed_seconds,
+            self_check_nudges_used=self_check_nudges_used,
+            budget_warning_sent=budget_warning_sent,
         )
         await self.store.update_run_progress(run_id, budget.total_cost_usd, status=status)
         return RunSummary(
@@ -288,6 +301,8 @@ class AgentLoop:
             budget=budget,
             start_step=0,
             compactions=0,
+            self_check_nudges_used=0,
+            budget_warning_sent=False,
             tool_calls_executed=0,
             total_input_tokens=0,
             total_cached_tokens=0,
@@ -309,6 +324,9 @@ class AgentLoop:
         start_step = int(checkpoint["last_committed_step"]) if checkpoint else 0
         compactions = int(checkpoint["compaction_cursor"]) if checkpoint else 0
         action_hashes = json.loads(checkpoint["action_hashes_json"]) if checkpoint else []
+        elapsed_seconds = float(checkpoint["elapsed_seconds"]) if checkpoint else 0.0
+        self_check_nudges_used = int(checkpoint["self_check_nudges_used"]) if checkpoint else 0
+        budget_warning_sent = bool(checkpoint["budget_warning_sent"]) if checkpoint else False
 
         prior_events = await self.store.get_events(run_id)
         prior_tool_calls = sum(
@@ -325,6 +343,7 @@ class AgentLoop:
             max_cost_usd=float(run_row["max_cost_usd"]),
             max_seconds=int(run_row["max_seconds"]),
             max_identical_actions=self.max_identical_actions,
+            elapsed_seconds=elapsed_seconds,
         )
         budget.steps_taken = start_step
         budget.total_cost_usd = float(run_row["total_cost_usd"])
@@ -346,6 +365,8 @@ class AgentLoop:
             budget=budget,
             start_step=start_step,
             compactions=compactions,
+            self_check_nudges_used=self_check_nudges_used,
+            budget_warning_sent=budget_warning_sent,
             tool_calls_executed=prior_tool_calls,
             total_input_tokens=prior_in,
             total_cached_tokens=prior_cached,
@@ -359,6 +380,8 @@ class AgentLoop:
         budget: BudgetManager,
         start_step: int,
         compactions: int,
+        self_check_nudges_used: int,
+        budget_warning_sent: bool,
         tool_calls_executed: int,
         total_input_tokens: int,
         total_cached_tokens: int,
@@ -380,6 +403,8 @@ class AgentLoop:
                     budget,
                     messages,
                     compactions,
+                    self_check_nudges_used,
+                    budget_warning_sent,
                     total_input_tokens,
                     total_cached_tokens,
                     total_output_tokens,
@@ -397,6 +422,8 @@ class AgentLoop:
                     budget,
                     messages,
                     compactions,
+                    self_check_nudges_used,
+                    budget_warning_sent,
                     total_input_tokens,
                     total_cached_tokens,
                     total_output_tokens,
@@ -404,32 +431,78 @@ class AgentLoop:
 
             step += 1
 
-            # Compact context only if approaching window limit (keeps KV cache hot otherwise)
-            messages, compaction = self.context_manager.maybe_compact(
-                messages,
-                system_prompt=STATIC_SYSTEM_PROMPT,
-                tools=tool_schemas,
-            )
-            if compaction is not None:
-                compactions += 1
+            if (
+                not budget_warning_sent
+                and budget.max_steps >= 10
+                and budget.max_seconds >= 60
+                and (
+                    budget.steps_taken
+                    >= max(10, int(budget.max_steps * self.warn_at_budget_ratio))
+                    or budget.elapsed_seconds
+                    >= max(60, budget.max_seconds * self.warn_at_budget_ratio)
+                )
+            ):
+                warning = (
+                    "Your time or step budget is nearly exhausted. Finish the current change, "
+                    "run the most relevant verification, and wrap up now."
+                )
+                messages.append({"role": "user", "content": warning})
+                budget_warning_sent = True
                 await self._emit_event(
                     run_id=run_id,
                     step_number=step,
-                    event_type="compaction",
-                    payload={
-                        "before_tokens": compaction.before_tokens,
-                        "after_tokens": compaction.after_tokens,
-                        "turns_compacted": compaction.turns_compacted,
-                        "summary_preview": compaction.summary_preview,
-                    },
+                    event_type="budget_warning",
+                    payload={"message": warning, "ratio": self.warn_at_budget_ratio},
                 )
+
+            use_masking = not self.provider.supports_prompt_caching(self.model)
+            if use_masking:
+                send_messages, masked_tool_outputs = self.context_manager.mask_stale_tool_outputs(messages)
+            else:
+                send_messages = copy.deepcopy(messages)
+                masked_tool_outputs = 0
+
+            outbound_tokens = self.context_manager.estimate_tokens(
+                send_messages,
+                system_prompt=STATIC_SYSTEM_PROMPT,
+                tools=tool_schemas,
+            )
+            compaction = None
+            if outbound_tokens > int(
+                self.context_manager.max_context_tokens * self.context_manager.trigger_ratio
+            ):
+                messages, compaction = self.context_manager.maybe_compact(
+                    messages,
+                    system_prompt=STATIC_SYSTEM_PROMPT,
+                    tools=tool_schemas,
+                )
+                if compaction is not None:
+                    compactions += 1
+                    await self._emit_event(
+                        run_id=run_id,
+                        step_number=step,
+                        event_type="compaction",
+                        payload={
+                            "before_tokens": compaction.before_tokens,
+                            "after_tokens": compaction.after_tokens,
+                            "turns_compacted": compaction.turns_compacted,
+                            "summary_preview": compaction.summary_preview,
+                        },
+                    )
+                    if use_masking:
+                        send_messages, masked_tool_outputs = (
+                            self.context_manager.mask_stale_tool_outputs(messages)
+                        )
+                    else:
+                        send_messages = copy.deepcopy(messages)
+                        masked_tool_outputs = 0
 
             model_input_snapshot = {
                 "system_prompt": STATIC_SYSTEM_PROMPT,
-                "messages": copy.deepcopy(messages),
+                "messages": copy.deepcopy(send_messages),
             }
             response = await self.provider.generate(
-                messages=messages,
+                messages=send_messages,
                 tools=tool_schemas,
                 model=self.model,
                 system_prompt=STATIC_SYSTEM_PROMPT,
@@ -447,6 +520,7 @@ class AgentLoop:
                 event_type="model_call",
                 payload={
                     "model_input": model_input_snapshot,
+                    "masked_tool_outputs": masked_tool_outputs,
                     "text": response.text,
                     "tool_calls": [
                         {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
@@ -488,6 +562,39 @@ class AgentLoop:
                     },
                 )
                 if ver.passed:
+                    if (
+                        ver.skipped
+                        and self_check_nudges_used < self.max_self_check_nudges
+                        and budget.steps_taken < budget.max_steps
+                        and budget.remaining_seconds() > 30
+                        and budget.total_cost_usd < budget.max_cost_usd
+                    ):
+                        nudge = (
+                            "No automated test suite was detected. Before finishing, run one "
+                            "end-to-end check verifying your output matches every requirement in "
+                            "the prompt, exits cleanly, and runs in reasonable time."
+                        )
+                        self_check_nudges_used += 1
+                        messages.append({"role": "user", "content": nudge})
+                        await self._emit_event(
+                            run_id=run_id,
+                            step_number=step,
+                            event_type="self_check_nudge",
+                            payload={"message": nudge, "used": self_check_nudges_used},
+                        )
+                        await self.store.save_checkpoint(
+                            run_id,
+                            step,
+                            messages,
+                            compaction_cursor=compactions,
+                            action_hashes=budget.action_hashes,
+                            elapsed_seconds=budget.elapsed_seconds,
+                            self_check_nudges_used=self_check_nudges_used,
+                            budget_warning_sent=budget_warning_sent,
+                        )
+                        if self.on_step_committed is not None:
+                            await self.on_step_committed(step)
+                        continue
                     return await self._finish(
                         run_id,
                         step,
@@ -498,6 +605,8 @@ class AgentLoop:
                         budget,
                         messages,
                         compactions,
+                        self_check_nudges_used,
+                        budget_warning_sent,
                         total_input_tokens,
                         total_cached_tokens,
                         total_output_tokens,
@@ -514,7 +623,14 @@ class AgentLoop:
                     }
                 )
                 await self.store.save_checkpoint(
-                    run_id, step, messages, compaction_cursor=compactions, action_hashes=budget.action_hashes
+                    run_id,
+                    step,
+                    messages,
+                    compaction_cursor=compactions,
+                    action_hashes=budget.action_hashes,
+                    elapsed_seconds=budget.elapsed_seconds,
+                    self_check_nudges_used=self_check_nudges_used,
+                    budget_warning_sent=budget_warning_sent,
                 )
                 if self.on_step_committed is not None:
                     await self.on_step_committed(step)
@@ -582,7 +698,35 @@ class AgentLoop:
                             },
                         )
 
-                result = await self.tools.execute(tc.name, tc.arguments)
+                mid_limit = budget.check_time_limit()
+                if mid_limit.should_stop:
+                    loop_stop = mid_limit
+                    break
+
+                max_timeout_sec = None
+                if tc.name == "run_command":
+                    remaining = budget.remaining_seconds()
+                    clamp_sec = int(remaining) - 5
+                    if clamp_sec < 5:
+                        loop_stop = StopDecision(
+                            should_stop=True,
+                            status="STOPPED_BUDGET",
+                            reason=(
+                                "Budget exhausted: fewer than 10 seconds remain; "
+                                "did not start another command."
+                            ),
+                        )
+                        break
+                    max_timeout_sec = clamp_sec
+
+                if max_timeout_sec is None:
+                    result = await self.tools.execute(tc.name, tc.arguments)
+                else:
+                    result = await self.tools.execute(
+                        tc.name,
+                        tc.arguments,
+                        max_timeout_sec=max_timeout_sec,
+                    )
                 tool_calls_executed += 1
 
                 await self._emit_event(
@@ -631,6 +775,8 @@ class AgentLoop:
                     budget,
                     messages,
                     compactions,
+                    self_check_nudges_used,
+                    budget_warning_sent,
                     total_input_tokens,
                     total_cached_tokens,
                     total_output_tokens,
@@ -647,13 +793,22 @@ class AgentLoop:
                     budget,
                     messages,
                     compactions,
+                    self_check_nudges_used,
+                    budget_warning_sent,
                     total_input_tokens,
                     total_cached_tokens,
                     total_output_tokens,
                 )
 
             await self.store.save_checkpoint(
-                run_id, step, messages, compaction_cursor=compactions, action_hashes=budget.action_hashes
+                run_id,
+                step,
+                messages,
+                compaction_cursor=compactions,
+                action_hashes=budget.action_hashes,
+                elapsed_seconds=budget.elapsed_seconds,
+                self_check_nudges_used=self_check_nudges_used,
+                budget_warning_sent=budget_warning_sent,
             )
             if self.on_step_committed is not None:
                 await self.on_step_committed(step)

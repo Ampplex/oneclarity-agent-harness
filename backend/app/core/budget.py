@@ -20,6 +20,7 @@ class BudgetManager:
         max_cost_usd: float = 1.0,
         max_seconds: int = 600,
         max_identical_actions: int = 3,
+        elapsed_seconds: float = 0.0,
     ) -> None:
         self.max_steps = max_steps
         self.max_cost_usd = max_cost_usd
@@ -28,12 +29,15 @@ class BudgetManager:
 
         self.steps_taken: int = 0
         self.total_cost_usd: float = 0.0
-        self.start_monotonic: float = time.monotonic()
+        self.start_monotonic: float = time.monotonic() - max(0.0, elapsed_seconds)
         self.action_hashes: list[str] = []
 
     @property
     def elapsed_seconds(self) -> float:
         return time.monotonic() - self.start_monotonic
+
+    def remaining_seconds(self) -> float:
+        return max(0.0, self.max_seconds - self.elapsed_seconds)
 
     @staticmethod
     def hash_action(tool_name: str, arguments: dict[str, Any]) -> str:
@@ -69,6 +73,15 @@ class BudgetManager:
 
         return StopDecision(should_stop=False)
 
+    def check_time_limit(self) -> StopDecision:
+        if self.elapsed_seconds >= self.max_seconds:
+            return StopDecision(
+                should_stop=True,
+                status="STOPPED_BUDGET",
+                reason=f"Budget exhausted: elapsed time {self.elapsed_seconds:.1f}s >= limit {self.max_seconds}s.",
+            )
+        return StopDecision(should_stop=False)
+
     def check_limits(self) -> StopDecision:
         if self.steps_taken >= self.max_steps:
             return StopDecision(
@@ -82,10 +95,4 @@ class BudgetManager:
                 status="STOPPED_BUDGET",
                 reason=f"Budget exhausted: total cost ${self.total_cost_usd:.4f} >= limit ${self.max_cost_usd:.4f}.",
             )
-        if self.elapsed_seconds >= self.max_seconds:
-            return StopDecision(
-                should_stop=True,
-                status="STOPPED_BUDGET",
-                reason=f"Budget exhausted: elapsed time {self.elapsed_seconds:.1f}s >= limit {self.max_seconds}s.",
-            )
-        return StopDecision(should_stop=False)
+        return self.check_time_limit()

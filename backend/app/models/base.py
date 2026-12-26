@@ -28,6 +28,9 @@ class ModelResponse:
 
 
 class BaseModelProvider(ABC):
+    def supports_prompt_caching(self, model: str) -> bool:
+        return False
+
     @abstractmethod
     async def generate(
         self,

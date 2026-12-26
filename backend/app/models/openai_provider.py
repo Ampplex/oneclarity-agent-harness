@@ -9,6 +9,9 @@ from app.models.base import BaseModelProvider, ModelResponse, TokenUsage, ToolCa
 
 
 class OpenAIProvider(BaseModelProvider):
+    def supports_prompt_caching(self, model: str) -> bool:
+        return True
+
     def __init__(
         self,
         api_key: str | None = None,

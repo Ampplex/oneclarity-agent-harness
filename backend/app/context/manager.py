@@ -1,4 +1,5 @@
 from __future__ import annotations
+import copy
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -42,6 +43,50 @@ class ContextManager:
             f"{output[-tail_budget:]}"
         )
         return truncated, True
+
+    def mask_stale_tool_outputs(
+        self,
+        messages: list[dict[str, Any]],
+        keep_recent_groups: int = 5,
+        min_chars: int = 1_200,
+    ) -> tuple[list[dict[str, Any]], int]:
+        masked_messages = copy.deepcopy(messages)
+        groups = self._group_atomic_turns(masked_messages)
+        cutoff = max(0, len(groups) - keep_recent_groups)
+        masked_count = 0
+
+        for group in groups[:cutoff]:
+            tool_map: dict[str, dict[str, Any]] = {}
+            for message in group:
+                if message.get("role") == "assistant":
+                    for tool_call in message.get("tool_calls", []):
+                        tool_map[str(tool_call.get("id", ""))] = tool_call
+            for message in group:
+                if message.get("role") != "tool":
+                    continue
+                content = message.get("content")
+                if not isinstance(content, str) or len(content) <= min_chars:
+                    continue
+                tool_name = str(message.get("name") or "tool")
+                tool_call = tool_map.get(str(message.get("tool_call_id", "")), {})
+                arguments = tool_call.get("arguments", {})
+                details: list[str] = []
+                first_line = content.splitlines()[0][:80] if content else ""
+                if first_line.startswith("[exit="):
+                    details.append(first_line)
+                if isinstance(arguments, dict):
+                    for key in ("path", "command", "query"):
+                        if key in arguments:
+                            value = str(arguments[key]).replace("\n", " ")[:160]
+                            details.append(f"{key}={value!r}")
+                detail_text = f"; {', '.join(details)}" if details else ""
+                message["content"] = (
+                    f"[Earlier {tool_name} output omitted ({len(content)} chars{detail_text}); "
+                    "re-run or re-read if needed]"
+                )
+                masked_count += 1
+
+        return [message for group in groups for message in group], masked_count
 
     @staticmethod
     def estimate_tokens(

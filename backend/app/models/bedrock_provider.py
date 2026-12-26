@@ -3,12 +3,20 @@ import asyncio
 import os
 import random
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import boto3
 import httpx
-from botocore.exceptions import ClientError
+from dotenv import load_dotenv
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
 
 from app.models.base import BaseModelProvider, ModelResponse, TokenUsage, ToolCall
 
@@ -22,6 +30,9 @@ class BedrockProvider(BaseModelProvider):
         enable_prompt_cache: bool = True,
         bedrock_api_key: str | None = None,
     ) -> None:
+        module_parents = Path(__file__).resolve().parents
+        if len(module_parents) > 3:
+            load_dotenv(module_parents[3] / ".env")
         self.region_name = (
             region_name
             or os.environ.get("AWS_REGION")
@@ -31,21 +42,30 @@ class BedrockProvider(BaseModelProvider):
         self.profile_name = profile_name or os.environ.get("AWS_PROFILE")
         self.max_tokens = max_tokens
         self.enable_prompt_cache = enable_prompt_cache
-        self.bedrock_api_key = next(
-            (
-                value.strip()
-                for value in (
-                    bedrock_api_key,
-                    os.environ.get("BEDROCK_API_KEY"),
-                    os.environ.get("AWS_BEARER_TOKEN_BEDROCK"),
-                )
-                if value and value.strip().lower() != "aws-iam"
-            ),
-            None,
+        explicit_api_key = (bedrock_api_key or "").strip()
+        configured_api_key = os.environ.get("BEDROCK_API_KEY", "").strip()
+        has_iam_configuration = bool(
+            (os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"))
+            or self.profile_name
         )
-        self.max_retries = int(os.environ.get("BEDROCK_MAX_RETRIES", "5"))
-        self.retry_base_seconds = float(os.environ.get("BEDROCK_RETRY_BASE_SECONDS", "1.0"))
-        self.retry_max_seconds = float(os.environ.get("BEDROCK_RETRY_MAX_SECONDS", "30.0"))
+        if explicit_api_key and explicit_api_key.lower() != "aws-iam":
+            self.bedrock_api_key = explicit_api_key
+        elif configured_api_key and configured_api_key.lower() != "aws-iam":
+            self.bedrock_api_key = configured_api_key
+        elif explicit_api_key.lower() == "aws-iam" or has_iam_configuration:
+            self.bedrock_api_key = None
+        else:
+            self.bedrock_api_key = next(
+                (
+                    value.strip()
+                    for value in (os.environ.get("AWS_BEARER_TOKEN_BEDROCK"),)
+                    if value and value.strip().lower() != "aws-iam"
+                ),
+                None,
+            )
+        self.max_retries = int(os.environ.get("BEDROCK_MAX_RETRIES", "4"))
+        self.retry_base_seconds = float(os.environ.get("BEDROCK_RETRY_BASE_SECONDS", "2.0"))
+        self.retry_max_seconds = float(os.environ.get("BEDROCK_RETRY_MAX_SECONDS", "16.0"))
 
         self._client = None
         if not self.bedrock_api_key:
@@ -54,6 +74,9 @@ class BedrockProvider(BaseModelProvider):
                 session_kwargs["profile_name"] = self.profile_name
             session = boto3.Session(**session_kwargs)
             self._client = session.client("bedrock-runtime")
+
+    def supports_prompt_caching(self, model: str) -> bool:
+        return self.enable_prompt_cache and "qwen" not in model.lower()
 
     @staticmethod
     def _append_merged(out: list[dict[str, Any]], role: str, blocks: list[dict[str, Any]]) -> None:
@@ -208,7 +231,7 @@ class BedrockProvider(BaseModelProvider):
         system_prompt: str,
     ) -> ModelResponse:
         t0 = time.monotonic()
-        with_cache = self.enable_prompt_cache and "qwen" not in model.lower()
+        with_cache = self.supports_prompt_caching(model)
         try:
             data = await self._invoke_with_retry(
                 model,
@@ -278,15 +301,32 @@ class BedrockProvider(BaseModelProvider):
         tools: list[dict[str, Any]],
         with_cache: bool,
     ) -> dict[str, Any]:
-        retryable = {
+        retryable_transport_errors = (
+            EndpointConnectionError,
+            ConnectTimeoutError,
+            ReadTimeoutError,
+            ConnectionClosedError,
+            httpx.TransportError,
+            TimeoutError,
+        )
+        retryable_error_codes = {
             "ThrottlingException",
             "TooManyRequestsException",
-            "ServiceUnavailableException",
-            "ModelTimeoutException",
+            "RequestTimeout",
             "RequestTimeoutException",
+            "ModelTimeoutException",
+            "ServiceUnavailableException",
+            "InternalServerException",
             "429",
+            "500",
+            "502",
             "503",
             "504",
+            "HTTP429",
+            "HTTP500",
+            "HTTP502",
+            "HTTP503",
+            "HTTP504",
         }
         last_exc: ClientError | None = None
         for attempt in range(self.max_retries + 1):
@@ -299,9 +339,14 @@ class BedrockProvider(BaseModelProvider):
                     tools,
                     with_cache,
                 )
+            except retryable_transport_errors:
+                if attempt >= self.max_retries:
+                    raise
+                base = min(self.retry_base_seconds * (2**attempt), self.retry_max_seconds)
+                await asyncio.sleep(base * (0.75 + random.random() * 0.5))
             except ClientError as exc:
                 code = str(exc.response.get("Error", {}).get("Code", "")).rsplit("#", 1)[-1]
-                if code not in retryable or attempt >= self.max_retries:
+                if code not in retryable_error_codes or attempt >= self.max_retries:
                     raise
                 last_exc = exc
                 base = min(self.retry_base_seconds * (2**attempt), self.retry_max_seconds)
