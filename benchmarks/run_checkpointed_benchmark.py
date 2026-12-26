@@ -8,9 +8,27 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+SUPPORTED_PROVIDERS = ("bedrock", "openai", "anthropic", "mock")
+FORWARDED_ENV_KEYS = (
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "BEDROCK_API_KEY",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AWS_PROFILE",
+    "BENCHMARK_PROVIDER",
+)
 
 
 def utc_now() -> str:
@@ -19,6 +37,70 @@ def utc_now() -> str:
 
 def task_key(task_name: str) -> str:
     return task_name.rsplit("/", 1)[-1].split("__", 1)[0]
+
+
+def normalize_provider_and_model(
+    model: str,
+    default_provider: str | None = None,
+) -> tuple[str, str, str]:
+    raw = (model or "").strip()
+    if not raw:
+        raise ValueError("Model must be a non-empty string.")
+    if "/" in raw:
+        provider_raw, raw_model = raw.split("/", 1)
+    else:
+        provider_raw = default_provider or os.environ.get("BENCHMARK_PROVIDER") or "bedrock"
+        raw_model = raw
+
+    provider = provider_raw.strip().lower()
+    raw_model = raw_model.strip()
+    if provider not in SUPPORTED_PROVIDERS:
+        raise ValueError(
+            f"Unsupported provider '{provider}'. Expected one of: {', '.join(SUPPORTED_PROVIDERS)}."
+        )
+    if not raw_model:
+        raise ValueError(f"Model ID cannot be empty in '{model}'.")
+    return provider, raw_model, f"{provider}/{raw_model}"
+
+
+def checkpoint_identity_model(provider: str, raw_model: str, harbor_model: str) -> str:
+    return raw_model if provider == "bedrock" else harbor_model
+
+
+def parse_env_file(env_file: Path) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key:
+            parsed[key] = value
+    return parsed
+
+
+def build_subprocess_env(
+    env_file: str | Path | None,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    env = dict(os.environ if base_env is None else base_env)
+    if not env_file:
+        return env
+
+    loaded = parse_env_file(Path(env_file))
+    for key in FORWARDED_ENV_KEYS:
+        value = loaded.get(key, "").strip()
+        if value and not env.get(key, "").strip():
+            env[key] = value
+    return env
 
 
 def load_selected_tasks(path: Path) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
@@ -144,6 +226,10 @@ def sync_checkpoint(checkpoint: dict[str, Any], checkpoint_path: Path, jobs_dir:
 
 
 def build_command(args: argparse.Namespace, tasks: list[str], job_name: str) -> list[str]:
+    _, _, harbor_model = normalize_provider_and_model(
+        args.model,
+        default_provider=getattr(args, "provider", None),
+    )
     command = [
         "harbor",
         "run",
@@ -152,7 +238,7 @@ def build_command(args: argparse.Namespace, tasks: list[str], job_name: str) -> 
         "--agent",
         args.agent,
         "--model",
-        f"bedrock/{args.model}",
+        harbor_model,
         "--n-concurrent",
         str(args.n_concurrent),
         "--n-tasks",
@@ -176,6 +262,13 @@ def build_command(args: argparse.Namespace, tasks: list[str], job_name: str) -> 
 def run(args: argparse.Namespace) -> int:
     if args.n_concurrent < 1:
         raise ValueError("--n-concurrent must be at least 1.")
+    child_env = build_subprocess_env(args.env_file)
+    provider, raw_model, harbor_model = normalize_provider_and_model(
+        args.model,
+        default_provider=getattr(args, "provider", None) or child_env.get("BENCHMARK_PROVIDER"),
+    )
+    args.provider = provider
+    identity_model = checkpoint_identity_model(provider, raw_model, harbor_model)
     args.jobs_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = args.jobs_dir / "checkpoint.json"
     lock_path = args.jobs_dir / ".checkpoint.lock"
@@ -192,7 +285,7 @@ def run(args: argparse.Namespace) -> int:
             checkpoint_path,
             args.batch_id,
             args.harness,
-            args.model,
+            identity_model,
             args.dataset,
             args.tasks_file,
         )
@@ -214,10 +307,11 @@ def run(args: argparse.Namespace) -> int:
         checkpoint["state"] = "running"
         atomic_write_json(checkpoint_path, checkpoint)
         print(
-            f"Starting {len(pending)} unfinished tasks at concurrency {args.n_concurrent}.",
+            f"Starting {len(pending)} unfinished tasks at concurrency {args.n_concurrent} "
+            f"({harbor_model}).",
             flush=True,
         )
-        process = subprocess.Popen(command)
+        process = subprocess.Popen(command, env=child_env)
         while process.poll() is None:
             time.sleep(3)
             sync_checkpoint(checkpoint, checkpoint_path, args.jobs_dir)
@@ -243,6 +337,7 @@ def main() -> None:
     parser.add_argument("--tasks-file", type=Path, required=True)
     parser.add_argument("--batch-id", required=True)
     parser.add_argument("--harness", required=True)
+    parser.add_argument("--provider", default=None)
     parser.add_argument("--model", required=True)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--agent", required=True)

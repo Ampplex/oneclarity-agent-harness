@@ -74,12 +74,15 @@ Live Bedrock tests are skipped by default. To run them, set `BEDROCK_TEST_MODEL`
 Benchmark sweeps require Harbor CLI, a model ID, and provider credentials configured in `.env`. After creating and filling in `.env`, set the model and Harbor environment-file path in your shell:
 
 ```sh
+export BENCHMARK_PROVIDER=bedrock
 export BENCHMARK_MODEL_ID=qwen.qwen3-coder-480b-a35b-v1:0
 export HARNESS_ENV_FILE=.env
 ./benchmarks/run_benchmarks.sh oneclarity
 ./benchmarks/run_benchmarks.sh mini-swe-agent
 ./benchmarks/run_benchmarks.sh pi
 ```
+
+To switch providers, set `BENCHMARK_PROVIDER` to `openai` or `anthropic` and use a model ID accepted by that provider. Alternatively, prefix `BENCHMARK_MODEL_ID` with `bedrock/`, `openai/`, or `anthropic/`; an explicit prefix takes precedence. Provider/model combinations use separate default benchmark batch directories; the frozen Bedrock Qwen path remains unchanged.
 
 ## Frozen v1 benchmark artifacts
 

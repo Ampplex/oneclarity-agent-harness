@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,19 @@ from app.persistence.db import TraceStore
 from app.sandbox.harbor_backend import HarborSandboxBackend
 from app.tools.registry import HarborRunCommandArgs, ToolRegistry
 from app.verification.verifier import Verifier
+
+SUPPORTED_PROVIDERS = {"bedrock", "openai", "anthropic", "mock"}
+_BEDROCK_MODEL_PREFIXES = (
+    "qwen.",
+    "mistral.",
+    "amazon.",
+    "meta.",
+    "anthropic.",
+    "us.",
+    "global.",
+    "eu.",
+    "apac.",
+)
 
 
 class OneClarityHarborAgent(BaseAgent):
@@ -46,13 +60,34 @@ class OneClarityHarborAgent(BaseAgent):
         return None
 
     def _parse_provider_and_model(self) -> tuple[str, str]:
-        raw = self.model_name or "mock/mock-v1"
+        raw = (self.model_name or "").strip()
+        if not raw:
+            return "mock", "mock-v1"
+
         if "/" in raw:
-            provider, model = raw.split("/", 1)
+            provider_raw, model = raw.split("/", 1)
+            provider = provider_raw.strip().lower()
+            model = model.strip()
+            if provider not in SUPPORTED_PROVIDERS:
+                raise ValueError(
+                    f"Unsupported provider '{provider}' in model_name '{self.model_name}'."
+                )
+            if not model:
+                raise ValueError(f"Model ID cannot be empty in model_name '{self.model_name}'.")
             return provider, model
-        if raw.startswith("claude"):
+
+        env_provider = os.environ.get("BENCHMARK_PROVIDER", "").strip().lower()
+        if env_provider:
+            if env_provider not in SUPPORTED_PROVIDERS:
+                raise ValueError(f"Unsupported BENCHMARK_PROVIDER '{env_provider}'.")
+            return env_provider, raw
+
+        lowered = raw.lower()
+        if lowered.startswith(_BEDROCK_MODEL_PREFIXES):
+            return "bedrock", raw
+        if lowered.startswith("claude"):
             return "anthropic", raw
-        if raw.startswith(("gpt", "o1", "o3", "o4")):
+        if lowered.startswith(("gpt", "o1", "o3", "o4")):
             return "openai", raw
         return "mock", raw
 

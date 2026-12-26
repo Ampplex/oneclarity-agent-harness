@@ -119,7 +119,7 @@ class CheckpointedRunTests(unittest.TestCase):
         invocations = []
 
         class FakeProcess:
-            def __init__(self, command):
+            def __init__(self, command, env=None):
                 tasks = [
                     command[index + 1]
                     for index, value in enumerate(command[:-1])
@@ -172,6 +172,48 @@ class CheckpointedRunTests(unittest.TestCase):
         self.assertEqual(len(invocations[1]), 29)
         self.assertNotIn(invocations[0][0], invocations[1])
         self.assertEqual(len(invocations), 2)
+
+    def test_run_uses_provider_from_env_file(self) -> None:
+        env_file = self.root / ".env"
+        env_file.write_text(
+            "BENCHMARK_PROVIDER=anthropic\nANTHROPIC_API_KEY=test-key\n"
+        )
+        captured = {}
+
+        class FakeProcess:
+            def __init__(self, command, env=None):
+                captured["command"] = command
+                captured["env"] = env
+
+            def poll(self):
+                return 0
+
+            def wait(self):
+                return 0
+
+        args = argparse.Namespace(
+            n_concurrent=1,
+            jobs_dir=self.jobs_dir,
+            batch_id="anthropic-batch",
+            harness="oneclarity",
+            model="claude-sonnet-4-5-20250929",
+            dataset="terminal-bench/terminal-bench-2-1",
+            tasks_file=self.tasks_file,
+            agent="oneclarity-agent",
+            env_file=str(env_file),
+            setup_timeout_multiplier=None,
+        )
+        with (
+            patch.dict("os.environ", {"BENCHMARK_PROVIDER": ""}),
+            patch("benchmarks.run_checkpointed_benchmark.subprocess.Popen", FakeProcess),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(run(args), 0)
+
+        command = captured["command"]
+        env = captured["env"]
+        self.assertEqual(command[command.index("--model") + 1], "anthropic/claude-sonnet-4-5-20250929")
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "test-key")
 
 
 if __name__ == "__main__":
