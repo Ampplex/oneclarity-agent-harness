@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.agent_loop import AgentLoop
+from app.memory.store import derive_repo_key
 from app.models.provider_adapter import create_provider
 from app.persistence.db import TraceStore, utc_now
 from app.sandbox.docker_backend import DockerSandboxBackend, SandboxConfig
@@ -151,9 +152,11 @@ class RunManager:
         max_seconds: int = 300,
         test_command: str | None = None,
         permission_mode: str = "interactive",
+        enable_memory: bool = True,
         provider_override: Any | None = None,
     ) -> str:
         provider = provider_override or create_provider(provider_name)
+        repo_key = derive_repo_key(repo_path)
         run_id = str(uuid.uuid4())[:12]
         workspace_path, subpath = self._prepare_workspace(run_id, repo_path)
         sandbox = self._make_sandbox(workspace_path=workspace_path, subpath=subpath)
@@ -163,6 +166,8 @@ class RunManager:
             run_id=run_id,
             task=task,
             repo_path=str(workspace_path),
+            repo_key=repo_key,
+            enable_memory=enable_memory,
             provider=provider_name,
             model=model,
             test_command=test_command,
@@ -184,6 +189,8 @@ class RunManager:
             max_seconds=max_seconds,
             permission_mode=permission_mode,
             test_command=test_command,
+            enable_memory=enable_memory,
+            repo_key=repo_key,
             on_event=lambda ev: self.bus.publish(run_id, ev),
         )
 
@@ -223,6 +230,8 @@ class RunManager:
             max_seconds=int(row["max_seconds"]),
             permission_mode=row["permission_mode"],
             test_command=row.get("test_command"),
+            enable_memory=bool(row.get("enable_memory", 0)),
+            repo_key=row.get("repo_key"),
             on_event=lambda ev: self.bus.publish(run_id, ev),
         )
 

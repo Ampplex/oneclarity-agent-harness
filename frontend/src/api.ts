@@ -2,6 +2,7 @@ import type {
   AppConfig,
   BenchmarkResponse,
   CostEstimate,
+  MemoryListResponse,
   RunRecord,
   TraceEvent,
 } from './types'
@@ -98,6 +99,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ url }),
     }),
+  listMemories: (params?: { repo_key?: string; repo_path?: string; limit?: number }) => {
+    const search = new URLSearchParams()
+    if (params?.repo_key) search.set('repo_key', params.repo_key)
+    if (params?.repo_path) search.set('repo_path', params.repo_path)
+    if (params?.limit) search.set('limit', String(params.limit))
+    const qs = search.toString()
+    return requestJson<MemoryListResponse>(`/api/memories${qs ? `?${qs}` : ''}`)
+  },
+  deleteMemory: (memoryId: string) =>
+    requestJson<{ memory_id: string; deleted: boolean }>(
+      `/api/memories/${encodeURIComponent(memoryId)}`,
+      { method: 'DELETE' },
+    ),
+  clearRepoMemories: (repoKey: string) =>
+    requestJson<{ repo_key: string; deleted: number }>(
+      `/api/memories?repo_key=${encodeURIComponent(repoKey)}`,
+      { method: 'DELETE' },
+    ),
   createRun: (payload: {
     task: string
     repo_path: string
@@ -108,6 +127,7 @@ export const api = {
     max_cost_usd: number
     max_seconds: number
     permission_mode: 'interactive' | 'autonomous'
+    enable_memory?: boolean
   }) =>
     requestJson<{ run_id: string; status: string }>('/api/runs', {
       method: 'POST',

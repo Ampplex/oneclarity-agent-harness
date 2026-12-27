@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, formatCost } from '../api'
-import type { AppConfig, CostEstimate } from '../types'
+import type { AppConfig, CostEstimate, RepoMemoryRecord } from '../types'
 
 interface FieldErrors {
   task?: string
@@ -31,6 +31,12 @@ export function NewRun() {
   const [maxCostUsd, setMaxCostUsd] = useState('0.50')
   const [maxSeconds, setMaxSeconds] = useState('300')
   const [permissionMode, setPermissionMode] = useState<'interactive' | 'autonomous'>('interactive')
+  const [enableMemory, setEnableMemory] = useState(true)
+
+  const [repoMemoryKey, setRepoMemoryKey] = useState<string | null>(null)
+  const [repoMemories, setRepoMemories] = useState<RepoMemoryRecord[]>([])
+  const [clearingMemory, setClearingMemory] = useState(false)
+  const [memoryError, setMemoryError] = useState<string | null>(null)
 
   const [estimate, setEstimate] = useState<CostEstimate | null>(null)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
@@ -68,6 +74,44 @@ export function NewRun() {
     }, 150)
     return () => window.clearTimeout(timer)
   }, [model, maxSteps, maxCostUsd])
+
+  useEffect(() => {
+    const trimmed = repoPath.trim()
+    if (!trimmed) {
+      setRepoMemoryKey(null)
+      setRepoMemories([])
+      setMemoryError(null)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      api
+        .listMemories({ repo_path: trimmed, limit: 10 })
+        .then((res) => {
+          setMemoryError(null)
+          setRepoMemoryKey(res.repo_key)
+          setRepoMemories(res.memories)
+        })
+        .catch((err) => {
+          setRepoMemoryKey(null)
+          setRepoMemories([])
+          setMemoryError(err instanceof Error ? err.message : 'Failed to load repository memories.')
+        })
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [repoPath])
+
+  const handleClearMemories = async () => {
+    if (!repoMemoryKey) return
+    setClearingMemory(true)
+    try {
+      await api.clearRepoMemories(repoMemoryKey)
+      setRepoMemories([])
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : 'Failed to clear repository memories.')
+    } finally {
+      setClearingMemory(false)
+    }
+  }
 
   const handleProviderChange = (next: string) => {
     setProvider(next)
@@ -171,6 +215,7 @@ export function NewRun() {
         max_cost_usd: Number(maxCostUsd),
         max_seconds: Number(maxSeconds),
         permission_mode: permissionMode,
+        enable_memory: enableMemory,
       })
       navigate(`/runs/${res.run_id}`)
     } catch (err) {
@@ -438,6 +483,47 @@ export function NewRun() {
                 <option value="autonomous">autonomous (auto-allow with audit log)</option>
               </select>
             </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="enable_memory" className="flex cursor-pointer items-center gap-2.5 text-sm font-medium text-slate-200">
+                <input
+                  id="enable_memory"
+                  name="enable_memory"
+                  type="checkbox"
+                  checked={enableMemory}
+                  onChange={(e) => setEnableMemory(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-sky-500 focus:ring-sky-500"
+                />
+                Cross-run repository memory
+              </label>
+              {repoMemoryKey && (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-teal-300">
+                    {repoMemories.length} saved {repoMemories.length === 1 ? 'note' : 'notes'}
+                  </span>
+                  {repoMemories.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={clearingMemory}
+                      onClick={handleClearMemories}
+                      className="text-slate-400 hover:text-rose-300 disabled:opacity-50"
+                    >
+                      {clearingMemory ? 'Clearing...' : 'Clear'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+            <p className="mt-1 pl-6 text-xs text-slate-400">
+              Recalls up to 3 repo-scoped notes once at Step 0 via hybrid FTS5 BM25 + TF-IDF (RRF) and saves a distilled handover note on finish.
+            </p>
+            {memoryError && (
+              <p role="alert" className="mt-2 pl-6 text-xs text-rose-300">
+                Could not load repository memories: {memoryError}
+              </p>
+            )}
           </div>
 
           <div className="grid gap-4 sm:grid-cols-3">

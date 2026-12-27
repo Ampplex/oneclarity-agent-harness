@@ -96,6 +96,26 @@ export function Trace() {
 
   const failure = useMemo(() => detectFailure(selectedRun, events), [selectedRun, events])
 
+  const memoryRecall = useMemo(() => {
+    const ev = events.find((e) => e.event_type === 'memory_recall')
+    if (!ev) return null
+    return parsePayload<{
+      repo_key?: string
+      count?: number
+      injected_chars?: number
+      memories?: Array<{
+        memory_id: string
+        run_id: string
+        outcome: string
+        test_command?: string | null
+        files_touched?: string[]
+        summary: string
+        signals?: string[]
+        score?: number
+      }>
+    }>(ev.payload_json)
+  }, [events])
+
   const stepEvents = useMemo(
     () => events.filter((e) => e.step_number === selectedStep && e.event_type !== 'diff_update'),
     [events, selectedStep],
@@ -205,6 +225,37 @@ export function Trace() {
                 >
                   Jump to step {failure.step}
                 </button>
+              </div>
+            )}
+
+            {memoryRecall && (memoryRecall.memories?.length ?? 0) > 0 && (
+              <div className="rounded-xl border border-teal-500/40 bg-teal-950/20 p-4 text-xs text-teal-100">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-teal-300">
+                    Cross-Run Memory Injected at Step 0 ({memoryRecall.count ?? memoryRecall.memories?.length}{' '}
+                    notes · {memoryRecall.injected_chars ?? 0} chars)
+                  </span>
+                  {memoryRecall.repo_key && (
+                    <span className="font-mono text-slate-400">{memoryRecall.repo_key}</span>
+                  )}
+                </div>
+                <div className="mt-2.5 space-y-2">
+                  {(memoryRecall.memories ?? []).map((m) => (
+                    <div key={m.memory_id} className="rounded-lg border border-teal-500/25 bg-slate-950/80 p-2.5">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                        <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-teal-200">{m.outcome}</span>
+                        {m.signals && m.signals.length > 0 && (
+                          <span className="text-slate-400">via {m.signals.join(' + ')}</span>
+                        )}
+                        {m.test_command && <span className="text-emerald-300">{m.test_command}</span>}
+                        {m.files_touched && m.files_touched.length > 0 && (
+                          <span className="text-slate-400">files: {m.files_touched.join(', ')}</span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-slate-200">{m.summary}</p>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

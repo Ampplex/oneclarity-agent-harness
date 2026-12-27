@@ -123,6 +123,8 @@ class OneClarityHarborAgent(BaseAgent):
             max_identical_actions=3,
             permission_mode="autonomous",
             verifier=Verifier(test_command=None, auto_detect=False),
+            enable_memory=False,
+            repo_key=None,
         )
 
         summary = await loop.run(task=instruction)

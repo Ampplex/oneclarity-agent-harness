@@ -44,6 +44,8 @@ export interface RunRecord {
   run_id: string
   task: string
   repo_path: string
+  repo_key?: string | null
+  enable_memory?: number | boolean
   test_command: string | null
   provider: string
   model: string
@@ -54,9 +56,27 @@ export interface RunRecord {
   max_cost_usd: number
   max_seconds: number
   total_cost_usd: number
+  stop_reason?: string | null
   created_at: string
   updated_at: string
   pending_approvals?: PendingApproval[]
+}
+
+export interface RepoMemoryRecord {
+  memory_id: string
+  repo_key: string
+  run_id: string
+  task: string
+  outcome: 'verified_fix' | 'unverified_completion' | 'failed_attempt' | string
+  test_command: string | null
+  files_touched: string[]
+  summary: string
+  created_at: string
+}
+
+export interface MemoryListResponse {
+  repo_key: string | null
+  memories: RepoMemoryRecord[]
 }
 
 export interface TraceEvent {

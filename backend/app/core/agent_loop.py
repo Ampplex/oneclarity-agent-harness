@@ -2,6 +2,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 import time
 import uuid
 from dataclasses import dataclass
@@ -11,10 +12,18 @@ from app.config import compute_cost_usd
 from app.context.manager import ContextManager
 from app.core.budget import BudgetManager, StopDecision
 from app.core.permissions import PermissionPolicy
+from app.memory.store import (
+    DEFAULT_MAX_MEMORY_CHARS,
+    distill_run_memory,
+    format_memory_block,
+    retrieve_repo_memories,
+)
 from app.models.base import BaseModelProvider
 from app.persistence.db import TraceStore, utc_now
 from app.tools.registry import ToolRegistry
 from app.verification.verifier import Verifier
+
+logger = logging.getLogger(__name__)
 
 STATIC_SYSTEM_PROMPT = (
     "You are a concise, precise software engineering agent. "
@@ -57,6 +66,10 @@ class AgentLoop:
         permission_mode: str = "interactive",
         approval_poll_interval: float = 0.2,
         approval_timeout_sec: float = 300.0,
+        enable_memory: bool = False,
+        repo_key: str | None = None,
+        memory_top_k: int = 3,
+        memory_max_chars: int = DEFAULT_MAX_MEMORY_CHARS,
         on_step_committed: Callable[[int], Awaitable[None]] | None = None,
         on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
@@ -74,6 +87,10 @@ class AgentLoop:
         self.permission_policy = PermissionPolicy(mode=permission_mode)
         self.approval_poll_interval = approval_poll_interval
         self.approval_timeout_sec = approval_timeout_sec
+        self.enable_memory = enable_memory
+        self.repo_key = repo_key
+        self.memory_top_k = memory_top_k
+        self.memory_max_chars = memory_max_chars
         self.on_step_committed = on_step_committed
         self.on_event = on_event
 
@@ -243,6 +260,46 @@ class AgentLoop:
             status=status,
             stop_reason=reason,
         )
+        if self.enable_memory and self.repo_key:
+            try:
+                run_row = await self.store.get_run(run_id)
+                events = await self.store.get_events(run_id)
+                mem = distill_run_memory(
+                    run_id=run_id,
+                    repo_key=self.repo_key,
+                    task=str((run_row or {}).get("task") or ""),
+                    events=events,
+                    status=status,
+                    stop_reason=reason,
+                    final_message=final_message,
+                )
+                if mem is not None:
+                    saved = await self.store.save_memory(
+                        memory_id=mem.memory_id,
+                        repo_key=mem.repo_key,
+                        run_id=mem.run_id,
+                        task=mem.task,
+                        outcome=mem.outcome,
+                        test_command=mem.test_command,
+                        files_touched=mem.files_touched,
+                        summary=mem.summary,
+                    )
+                    await self._emit_event(
+                        run_id=run_id,
+                        step_number=step,
+                        event_type="memory_saved",
+                        payload={
+                            "memory_id": saved["memory_id"],
+                            "repo_key": saved["repo_key"],
+                            "outcome": saved["outcome"],
+                            "test_command": saved["test_command"],
+                            "files_touched": saved["files_touched"],
+                            "summary": saved["summary"],
+                        },
+                    )
+            except Exception as exc:
+                logger.warning("Could not save cross-run memory for run %s: %s", run_id, exc)
+
         await self._emit_event(
             run_id=run_id,
             step_number=step,
@@ -271,6 +328,8 @@ class AgentLoop:
                 run_id=run_id,
                 task=task,
                 repo_path=str(self.tools.repo_root),
+                repo_key=self.repo_key,
+                enable_memory=self.enable_memory,
                 provider=self.provider_name,
                 model=self.model,
                 test_command=self.verifier.test_command,
@@ -287,7 +346,48 @@ class AgentLoop:
             max_seconds=self.max_seconds,
             max_identical_actions=self.max_identical_actions,
         )
-        messages: list[dict[str, Any]] = [{"role": "user", "content": task}]
+
+        initial_content = task
+        if self.enable_memory and self.repo_key:
+            try:
+                recalled = await retrieve_repo_memories(
+                    self.store,
+                    repo_key=self.repo_key,
+                    query=task,
+                    exclude_run_id=run_id,
+                    limit=self.memory_top_k,
+                )
+                if recalled:
+                    memory_block = format_memory_block(recalled, max_chars=self.memory_max_chars)
+                    if memory_block:
+                        initial_content = f"{memory_block}\n\n{task}"
+                        await self._emit_event(
+                            run_id=run_id,
+                            step_number=0,
+                            event_type="memory_recall",
+                            payload={
+                                "repo_key": self.repo_key,
+                                "count": len(recalled),
+                                "injected_chars": len(memory_block),
+                                "memories": [
+                                    {
+                                        "memory_id": m["memory_id"],
+                                        "run_id": m["run_id"],
+                                        "outcome": m["outcome"],
+                                        "test_command": m.get("test_command"),
+                                        "files_touched": m.get("files_touched", []),
+                                        "summary": m["summary"],
+                                        "signals": m.get("retrieval_signals", []),
+                                        "score": m.get("rrf_score", 0.0),
+                                    }
+                                    for m in recalled
+                                ],
+                            },
+                        )
+            except Exception as exc:
+                logger.warning("Could not retrieve cross-run memory for run %s: %s", run_id, exc)
+
+        messages: list[dict[str, Any]] = [{"role": "user", "content": initial_content}]
         return await self._execute_loop(
             run_id=run_id,
             messages=messages,
@@ -305,6 +405,11 @@ class AgentLoop:
         run_row = await self.store.get_run(run_id)
         if not run_row:
             raise ValueError(f"Run '{run_id}' not found.")
+        if not self.repo_key and run_row.get("repo_key"):
+            self.repo_key = str(run_row["repo_key"])
+        if not self.enable_memory and bool(run_row.get("enable_memory")):
+            self.enable_memory = True
+
         checkpoint = await self.store.get_checkpoint(run_id)
 
         messages = (
