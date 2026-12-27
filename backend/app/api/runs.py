@@ -21,6 +21,7 @@ ALLOWED_PROVIDERS = ("bedrock", "anthropic", "openai", "mock")
 
 SUGGESTED_MODELS: dict[str, list[str]] = {
     "bedrock": [
+        "qwen.qwen3-coder-480b-a35b-v1:0",
         "us.anthropic.claude-haiku-4-5-20251001-v1:0",
         "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
     ],

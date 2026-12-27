@@ -226,7 +226,7 @@ export function LiveRun() {
             <div className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-right">
               <div className="text-[11px] text-slate-400">Running cost</div>
               <div className="font-mono text-sm font-semibold text-emerald-300">
-                {formatCost(run.total_cost_usd, 4)} <span className="text-slate-500">/ {formatCost(run.max_cost_usd, 2)}</span>
+                {formatCost(run.total_cost_usd, 4)} <span className="text-slate-500">/ {formatCost(run.max_cost_usd, 4)}</span>
               </div>
             </div>
             <div className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-right">
@@ -310,7 +310,7 @@ export function LiveRun() {
               <input
                 type="number"
                 min={0.001}
-                step={0.005}
+                step={0.001}
                 value={cutCost}
                 onChange={(e) => setCutCost(e.target.value)}
                 className="mt-1 w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100"

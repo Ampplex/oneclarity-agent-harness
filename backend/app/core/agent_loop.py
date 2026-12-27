@@ -229,12 +229,6 @@ class AgentLoop:
         total_cached_tokens: int,
         total_output_tokens: int,
     ) -> RunSummary:
-        await self._emit_event(
-            run_id=run_id,
-            step_number=step,
-            event_type="status_change",
-            payload={"status": status, "reason": reason},
-        )
         await self.store.save_checkpoint(
             run_id,
             step,
@@ -248,6 +242,12 @@ class AgentLoop:
             budget.total_cost_usd,
             status=status,
             stop_reason=reason,
+        )
+        await self._emit_event(
+            run_id=run_id,
+            step_number=step,
+            event_type="status_change",
+            payload={"status": status, "reason": reason},
         )
         return RunSummary(
             run_id=run_id,

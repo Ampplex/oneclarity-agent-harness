@@ -167,8 +167,21 @@ def test_live_mid_run_budget_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(run_manager_mod, "create_provider", lambda name, **kw: slow_provider)
 
     app = create_app(db_path=tmp_path / "api.db", workspaces_root=tmp_path / "ws", recover_on_startup=False)
+    terminal_statuses_at_publish: list[str] = []
     container_id: str | None = None
     with TestClient(app) as client:
+        run_manager = app.state.run_manager
+        original_publish = run_manager.bus.publish
+
+        async def publish_after_status_persisted(run_id: str, event: dict[str, Any]) -> None:
+            if event["event_type"] == "status_change":
+                payload = json.loads(event["payload_json"])
+                if payload.get("status") == "STOPPED_BUDGET":
+                    row = await run_manager.store.get_run(run_id)
+                    terminal_statuses_at_publish.append(row["status"] if row else "")
+            await original_publish(run_id, event)
+
+        monkeypatch.setattr(run_manager.bus, "publish", publish_after_status_persisted)
         resp = client.post(
             "/api/runs",
             json={
@@ -203,6 +216,7 @@ def test_live_mid_run_budget_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             model_calls = [e for e in events if e["event_type"] == "model_call"]
             assert len(model_calls) <= 2
             assert any("max_steps" in e["payload_json"] for e in events if e["event_type"] == "status_change")
+            assert terminal_statuses_at_publish == ["STOPPED_BUDGET"]
         finally:
             run_data = client.get(f"/api/runs/{run_id}").json()
             _remove_container_if_present(container_id or run_data.get("container_id"))
@@ -233,6 +247,10 @@ async def test_websocket_cursor_replay_after_refresh(tmp_path: Path):
 def test_new_run_validation_and_estimate(tmp_path: Path):
     app = create_app(db_path=tmp_path / "val.db", workspaces_root=tmp_path / "ws", recover_on_startup=False)
     with TestClient(app) as client:
+        config = client.get("/api/config")
+        assert config.status_code == 200
+        assert config.json()["suggested_models"]["bedrock"][0] == "qwen.qwen3-coder-480b-a35b-v1:0"
+
         bad_repo = client.post(
             "/api/runs",
             json={
