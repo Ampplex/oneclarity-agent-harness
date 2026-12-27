@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS runs (
     max_cost_usd REAL NOT NULL DEFAULT 1.0,
     max_seconds INTEGER NOT NULL DEFAULT 600,
     total_cost_usd REAL NOT NULL DEFAULT 0.0,
+    stop_reason TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -106,6 +107,10 @@ class TraceStore:
                 await db.execute(
                     "ALTER TABLE checkpoints ADD COLUMN elapsed_seconds REAL NOT NULL DEFAULT 0.0"
                 )
+            async with db.execute("PRAGMA table_info(runs)") as cursor:
+                columns = {row[1] for row in await cursor.fetchall()}
+            if "stop_reason" not in columns:
+                await db.execute("ALTER TABLE runs ADD COLUMN stop_reason TEXT")
             await db.commit()
 
     async def create_run(
@@ -151,13 +156,21 @@ class TraceStore:
             )
             await db.commit()
 
-    async def update_status(self, run_id: str, status: str) -> None:
+    async def update_status(
+        self, run_id: str, status: str, stop_reason: str | None = None
+    ) -> None:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA foreign_keys=ON;")
-            await db.execute(
-                "UPDATE runs SET status = ?, updated_at = ? WHERE run_id = ?",
-                (status, utc_now(), run_id),
-            )
+            if stop_reason is None:
+                await db.execute(
+                    "UPDATE runs SET status = ?, updated_at = ? WHERE run_id = ?",
+                    (status, utc_now(), run_id),
+                )
+            else:
+                await db.execute(
+                    "UPDATE runs SET status = ?, stop_reason = ?, updated_at = ? WHERE run_id = ?",
+                    (status, stop_reason, utc_now(), run_id),
+                )
             await db.commit()
 
     async def update_run_progress(
@@ -165,19 +178,24 @@ class TraceStore:
         run_id: str,
         total_cost_usd: float,
         status: str | None = None,
+        stop_reason: str | None = None,
     ) -> None:
+        fields = ["total_cost_usd = ?"]
+        values: list[Any] = [total_cost_usd]
+        if status is not None:
+            fields.append("status = ?")
+            values.append(status)
+        if stop_reason is not None:
+            fields.append("stop_reason = ?")
+            values.append(stop_reason)
+        fields.append("updated_at = ?")
+        values.extend([utc_now(), run_id])
+
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA foreign_keys=ON;")
-            if status is not None:
-                await db.execute(
-                    "UPDATE runs SET total_cost_usd = ?, status = ?, updated_at = ? WHERE run_id = ?",
-                    (total_cost_usd, status, utc_now(), run_id),
-                )
-            else:
-                await db.execute(
-                    "UPDATE runs SET total_cost_usd = ?, updated_at = ? WHERE run_id = ?",
-                    (total_cost_usd, utc_now(), run_id),
-                )
+            await db.execute(
+                f"UPDATE runs SET {', '.join(fields)} WHERE run_id = ?", values
+            )
             await db.commit()
 
     async def append_event(

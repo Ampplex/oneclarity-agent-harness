@@ -243,7 +243,12 @@ class AgentLoop:
             action_hashes=budget.action_hashes,
             elapsed_seconds=budget.elapsed_seconds,
         )
-        await self.store.update_run_progress(run_id, budget.total_cost_usd, status=status)
+        await self.store.update_run_progress(
+            run_id,
+            budget.total_cost_usd,
+            status=status,
+            stop_reason=reason,
+        )
         return RunSummary(
             run_id=run_id,
             status=status,
@@ -495,7 +500,9 @@ class AgentLoop:
                         run_id,
                         step,
                         "COMPLETED",
-                        "Verification passed." if not ver.skipped else "Completed (no tests detected).",
+                        "Verification passed."
+                        if not ver.skipped
+                        else "Completed (unverified: no test command detected).",
                         response.text or "",
                         tool_calls_executed,
                         budget,

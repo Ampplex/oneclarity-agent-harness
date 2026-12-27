@@ -29,17 +29,25 @@ class Verifier:
         if not self.auto_detect:
             return None
 
-        # Lightweight auto-detection for Python / Node repos
         py_check = await sandbox.exec_command(
-            "ls test_*.py *_test.py tests/test_*.py 2>/dev/null | head -n 1",
+            "find . -maxdepth 4 "
+            "\\( -name 'test_*.py' -o -name '*_test.py' \\) "
+            "-not -path '*/.git/*' -not -path '*/.venv/*' -not -path '*/node_modules/*' "
+            "2>/dev/null | head -n 1",
             timeout_sec=5,
         )
         if py_check.exit_code == 0 and py_check.output.strip():
-            return "pytest -q"
+            return "python3 -m pytest -q"
 
-        node_check = await sandbox.exec_command("test -f package.json && echo yes", timeout_sec=5)
-        if node_check.exit_code == 0 and "yes" in node_check.output:
-            return "npm test -- --watchAll=false"
+        node_check = await sandbox.exec_command(
+            "command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1 "
+            "&& test -f package.json "
+            "&& node -e \"const p = require('./package.json'); "
+            "process.exit(p.scripts && p.scripts.test ? 0 : 1)\"",
+            timeout_sec=5,
+        )
+        if node_check.exit_code == 0:
+            return "npm test"
 
         return None
 

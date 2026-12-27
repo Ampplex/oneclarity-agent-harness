@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import json
 import os
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ from typing import Any
 
 from app.core.agent_loop import AgentLoop
 from app.models.provider_adapter import create_provider
-from app.persistence.db import TraceStore
+from app.persistence.db import TraceStore, utc_now
 from app.sandbox.docker_backend import DockerSandboxBackend, SandboxConfig
 from app.tools.registry import ToolRegistry
 
@@ -97,17 +98,24 @@ class RunManager:
         if self.workspace_volume:
             try:
                 os.chmod(dest, 0o777)
-                for root, dirs, files in os.walk(dest):
-                    for d in dirs:
-                        path = os.path.join(root, d)
-                        if not os.path.islink(path):
-                            os.chmod(path, 0o777)
-                    for f in files:
-                        path = os.path.join(root, f)
-                        if not os.path.islink(path):
-                            os.chmod(path, 0o666)
             except OSError:
                 pass
+            for root, dirs, files in os.walk(dest):
+                for d in dirs:
+                    path = os.path.join(root, d)
+                    if not os.path.islink(path):
+                        try:
+                            os.chmod(path, 0o777)
+                        except OSError:
+                            pass
+                for f in files:
+                    path = os.path.join(root, f)
+                    if not os.path.islink(path):
+                        try:
+                            file_mode = os.stat(path).st_mode
+                            os.chmod(path, 0o777 if file_mode & 0o111 else 0o666)
+                        except OSError:
+                            pass
         return dest, subpath
 
     def _make_sandbox(
@@ -145,6 +153,7 @@ class RunManager:
         permission_mode: str = "interactive",
         provider_override: Any | None = None,
     ) -> str:
+        provider = provider_override or create_provider(provider_name)
         run_id = str(uuid.uuid4())[:12]
         workspace_path, subpath = self._prepare_workspace(run_id, repo_path)
         sandbox = self._make_sandbox(workspace_path=workspace_path, subpath=subpath)
@@ -164,7 +173,6 @@ class RunManager:
             container_id=sandbox.container_id,
         )
 
-        provider = provider_override or create_provider(provider_name)
         loop = AgentLoop(
             provider=provider,
             tools=ToolRegistry(sandbox, repo_label=sandbox.active_workdir),
@@ -183,28 +191,7 @@ class RunManager:
             try:
                 await loop.run(task=task, run_id=run_id, create_record=False)
             except Exception as exc:
-                eid = await self.store.append_event(
-                    run_id=run_id,
-                    step_number=0,
-                    event_type="error",
-                    payload={"error": str(exc)},
-                )
-                await self.bus.publish(
-                    run_id,
-                    {
-                        "event_id": eid,
-                        "run_id": run_id,
-                        "step_number": 0,
-                        "event_type": "error",
-                        "payload_json": f'{{"error": {json_escape(str(exc))}}}',
-                        "input_tokens": 0,
-                        "cached_tokens": 0,
-                        "output_tokens": 0,
-                        "cost_usd": 0.0,
-                        "latency_ms": 0,
-                    },
-                )
-                await self.store.update_status(run_id, "FAILED")
+                await self._fail_run_with_error(run_id, exc)
             finally:
                 self._active.pop(run_id, None)
 
@@ -243,13 +230,7 @@ class RunManager:
             try:
                 await loop.resume(run_id)
             except Exception as exc:
-                await self.store.append_event(
-                    run_id=run_id,
-                    step_number=0,
-                    event_type="error",
-                    payload={"error": str(exc)},
-                )
-                await self.store.update_status(run_id, "FAILED")
+                await self._fail_run_with_error(run_id, exc)
             finally:
                 self._active.pop(run_id, None)
 
@@ -266,9 +247,35 @@ class RunManager:
                 try:
                     await self.resume_run(row["run_id"])
                     recovered.append(row["run_id"])
-                except Exception:
-                    await self.store.update_status(row["run_id"], "FAILED")
+                except Exception as exc:
+                    await self._fail_run_with_error(row["run_id"], exc)
         return recovered
+
+    async def _fail_run_with_error(self, run_id: str, exc: Exception) -> None:
+        msg = f"{type(exc).__name__}: {exc}"
+        event_id = await self.store.append_event(
+            run_id=run_id,
+            step_number=0,
+            event_type="error",
+            payload={"error": msg},
+        )
+        await self.bus.publish(
+            run_id,
+            {
+                "event_id": event_id,
+                "run_id": run_id,
+                "step_number": 0,
+                "event_type": "error",
+                "payload_json": json.dumps({"error": msg}),
+                "input_tokens": 0,
+                "cached_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": 0.0,
+                "latency_ms": 0,
+                "created_at": utc_now(),
+            },
+        )
+        await self.store.update_status(run_id, "FAILED", stop_reason=msg)
 
     async def get_diff(self, run_id: str) -> str:
         handle = self._active.get(run_id)
@@ -295,9 +302,3 @@ class RunManager:
         if handles:
             await asyncio.gather(*(h.task for h in handles), return_exceptions=True)
         self._active.clear()
-
-
-def json_escape(text: str) -> str:
-    import json
-
-    return json.dumps(text)

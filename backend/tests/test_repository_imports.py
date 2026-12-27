@@ -112,3 +112,41 @@ def test_run_workspace_copy_preserves_repository_symlinks(
 
     assert (workspace / "linked-file").is_symlink()
     assert outside_file.stat().st_mode & 0o777 == 0o400
+
+
+def test_run_workspace_copy_preserves_executable_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("HARNESS_WORKSPACE_VOLUME", "test-volume")
+    source = tmp_path / "source"
+    source.mkdir()
+    executable = source / "run.sh"
+    executable.write_text("#!/bin/sh\n")
+    executable.chmod(0o755)
+    regular = source / "data.txt"
+    regular.write_text("data")
+
+    manager = RunManager(TraceStore(db_path=tmp_path / "trace.db"), tmp_path / "workspaces")
+    workspace, _ = manager._prepare_workspace("mode-test", str(source))
+
+    assert (workspace / "run.sh").stat().st_mode & 0o111
+    assert (workspace / "data.txt").stat().st_mode & 0o111 == 0
+
+
+@pytest.mark.asyncio
+async def test_invalid_provider_fails_before_workspace_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    manager = RunManager(TraceStore(db_path=tmp_path / "trace.db"), tmp_path / "workspaces")
+
+    def unexpected_copy(*args: object, **kwargs: object) -> None:
+        raise AssertionError("workspace must not be copied before provider validation")
+
+    monkeypatch.setattr(manager, "_prepare_workspace", unexpected_copy)
+    with pytest.raises(ValueError, match="Unsupported provider"):
+        await manager.start_run(
+            "task",
+            str(tmp_path),
+            "invalid",
+            "model",
+        )
