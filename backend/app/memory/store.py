@@ -237,7 +237,7 @@ def distill_run_memory(
     stop_reason: str,
     final_message: str,
 ) -> RepoMemory | None:
-    """Deterministically distill a run's SQLite events into a compact handover note ($0 LLM cost)."""
+    """Deterministically distill factual trace evidence without assistant prose."""
     meaningful = [
         e for e in events if e.get("event_type") in ("model_call", "tool_result", "verification")
     ]
@@ -246,7 +246,10 @@ def distill_run_memory(
 
     tool_args_by_id: dict[str, tuple[str, dict[str, Any]]] = {}
     files_touched: list[str] = []
-    seen_files: set[str] = set()
+    seen_touched: set[str] = set()
+    files_inspected: list[str] = []
+    seen_inspected: set[str] = set()
+    edit_facts: list[str] = []
     rejected_notes: list[str] = []
     last_passing_test_cmd: str | None = None
     last_any_test_cmd: str | None = None
@@ -274,16 +277,30 @@ def distill_run_memory(
             name = str(payload.get("name") or "")
             ok = bool(payload.get("ok"))
             rejected = bool(payload.get("rejected"))
+            _, args = tool_args_by_id.get(tc_id, (name, {}))
+
             if rejected:
-                _, args = tool_args_by_id.get(tc_id, (name, {}))
                 cmd_hint = args.get("command") or args.get("path") or name
-                rejected_notes.append(_clean_snippet(f"User rejected {name} ({cmd_hint})", 110))
-            elif ok and name in ("edit_file", "write_file"):
-                _, args = tool_args_by_id.get(tc_id, (name, {}))
+                rejected_notes.append(_clean_snippet(f"Rejected {name} ({cmd_hint})", 100))
+            elif ok and name == "read_file":
                 rel_path = str(args.get("path") or "").strip()
-                if rel_path and rel_path not in seen_files:
-                    seen_files.add(rel_path)
+                if rel_path and rel_path not in seen_inspected:
+                    seen_inspected.add(rel_path)
+                    files_inspected.append(rel_path)
+            elif ok and name in ("edit_file", "write_file"):
+                rel_path = str(args.get("path") or "").strip()
+                if rel_path and rel_path not in seen_touched:
+                    seen_touched.add(rel_path)
                     files_touched.append(rel_path)
+                if name == "edit_file" and rel_path and len(edit_facts) < 3:
+                    old_s = _clean_snippet(str(args.get("old_str") or ""), 45)
+                    new_s = _clean_snippet(str(args.get("new_str") or ""), 45)
+                    if old_s and new_s and len(old_s) <= 40 and len(new_s) <= 40:
+                        edit_facts.append(f"{rel_path}: `{old_s}` -> `{new_s}`")
+                    else:
+                        edit_facts.append(f"edited {rel_path}")
+                elif name == "write_file" and rel_path and len(edit_facts) < 3:
+                    edit_facts.append(f"wrote {rel_path}")
 
         elif etype == "verification":
             last_verification = payload
@@ -311,24 +328,28 @@ def distill_run_memory(
 
     test_command = last_passing_test_cmd or last_any_test_cmd
     files_touched = files_touched[:12]
+    extra_inspected = [path for path in files_inspected if path not in seen_touched][:6]
 
     parts: list[str] = []
     if outcome == "verified_fix":
-        if final_message.strip():
-            parts.append(_clean_snippet(final_message, 240))
-        else:
-            parts.append("Completed task and passed verification.")
+        parts.append(f"Verified with `{test_command}`.")
     elif outcome == "unverified_completion":
-        if final_message.strip():
-            parts.append(_clean_snippet(final_message, 220))
-        parts.append("No test suite ran during verification.")
+        parts.append("Completed without running an automated test command.")
     else:
-        parts.append(_clean_snippet(f"{status}: {stop_reason or 'Run did not complete.'}", 180))
+        parts.append(_clean_snippet(f"Stopped with {status}: {stop_reason or 'did not complete.'}", 160))
         if last_failed_ver_snippet:
-            parts.append(f"Last verification failure: {last_failed_ver_snippet}")
+            parts.append(f"Last failing check: {last_failed_ver_snippet}")
+
+    if edit_facts:
+        parts.append("Prior edits: " + "; ".join(edit_facts) + ".")
+    elif files_touched:
+        parts.append("Edited files: " + ", ".join(files_touched[:6]) + ".")
+
+    if extra_inspected:
+        parts.append("Key inspected files: " + ", ".join(extra_inspected) + ".")
 
     if rejected_notes:
-        parts.append("; ".join(rejected_notes[:2]))
+        parts.append("Constraints: " + "; ".join(rejected_notes[:2]) + ".")
 
     summary = _clean_snippet(" ".join(parts), 450)
     return RepoMemory(
@@ -443,16 +464,16 @@ def format_memory_block(
         return ""
 
     header = (
-        "[CROSS-RUN REPO MEMORY — prior runs on this repository; "
-        "treat as hints and verify against current files]"
+        "[CROSS-RUN REPO MEMORY: factual trace notes from prior isolated runs; "
+        "prior edits may not exist in the current workspace, so inspect current files before editing]"
     )
     lines = [header]
     used = len(header)
 
     label_map = {
-        "verified_fix": "VERIFIED FIX",
-        "unverified_completion": "UNVERIFIED — confirm before relying on it",
-        "failed_attempt": "PRIOR FAILED/STOPPED ATTEMPT — pitfall to avoid",
+        "verified_fix": "PRIOR VERIFIED RUN",
+        "unverified_completion": "PRIOR UNVERIFIED RUN (confirm before relying on it)",
+        "failed_attempt": "PRIOR FAILED/STOPPED RUN (pitfall to avoid)",
     }
 
     for idx, mem in enumerate(memories, start=1):
@@ -466,8 +487,8 @@ def format_memory_block(
         meta_str = f" ({'; '.join(meta_bits)})" if meta_bits else ""
         entry = (
             f"{idx}. [{label}]{meta_str}\n"
-            f"   Task: {_clean_snippet(str(mem.get('task') or ''), 120)}\n"
-            f"   Note: {_clean_snippet(str(mem.get('summary') or ''), 240)}"
+            f"   Prior task: {_clean_snippet(str(mem.get('task') or ''), 120)}\n"
+            f"   Trace facts: {_clean_snippet(str(mem.get('summary') or ''), 240)}"
         )
         if used + 1 + len(entry) > max_chars:
             remaining = max_chars - used - 1

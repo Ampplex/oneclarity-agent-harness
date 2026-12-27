@@ -111,7 +111,7 @@ async def test_cross_run_memory_saves_verified_fix_and_recalls_at_step_zero(tmp_
                 usage=TokenUsage(input_tokens=100, output_tokens=30),
             ),
             ModelResponse(
-                text="Fixed the CSV off-by-one bug in exporter.py.",
+                text="Perfect! Everything is already fixed and passing!",
                 tool_calls=[],
                 usage=TokenUsage(input_tokens=120, output_tokens=20),
             ),
@@ -136,6 +136,8 @@ async def test_cross_run_memory_saves_verified_fix_and_recalls_at_step_zero(tmp_
     assert saved_payload["outcome"] == "verified_fix"
     assert saved_payload["test_command"] == "python3 -m pytest -q"
     assert saved_payload["files_touched"] == ["exporter.py"]
+    assert "Perfect!" not in saved_payload["summary"]
+    assert "`rows[:-1]` -> `rows`" in saved_payload["summary"]
 
     # Run 2 on the same repo recalls Run 1 at step 0 without changing STATIC_SYSTEM_PROMPT
     run2_provider = ScriptedMockProvider(
@@ -172,7 +174,8 @@ async def test_cross_run_memory_saves_verified_fix_and_recalls_at_step_zero(tmp_
     model_input = json.loads(first_model_call["payload_json"])["model_input"]
     assert model_input["system_prompt"] == STATIC_SYSTEM_PROMPT
     assert "[CROSS-RUN REPO MEMORY" in model_input["messages"][0]["content"]
-    assert "[VERIFIED FIX]" in model_input["messages"][0]["content"]
+    assert "[PRIOR VERIFIED RUN]" in model_input["messages"][0]["content"]
+    assert "Perfect!" not in model_input["messages"][0]["content"]
     assert "exporter.py" in model_input["messages"][0]["content"]
 
 
@@ -231,8 +234,8 @@ async def test_fts5_punctuation_safety_and_verified_provenance_boost(tmp_path: P
     assert [r["memory_id"] for r in results] == ["m_pass", "m_fail"]
 
     block = format_memory_block(results, max_chars=1200)
-    assert "[VERIFIED FIX]" in block
-    assert "[PRIOR FAILED/STOPPED ATTEMPT" in block
+    assert "[PRIOR VERIFIED RUN]" in block
+    assert "[PRIOR FAILED/STOPPED RUN" in block
     assert len(block) <= 1200
 
     # Unrelated query still falls back to recent verified repo context
