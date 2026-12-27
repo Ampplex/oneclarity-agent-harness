@@ -95,6 +95,73 @@ function EventCard({ event }: { event: TraceEvent }) {
     )
   }
 
+  if (label === 'memory_recall') {
+    const memories =
+      (payload.memories as Array<{
+        memory_id: string
+        outcome: string
+        test_command?: string | null
+        files_touched?: string[]
+        summary: string
+        signals?: string[]
+      }>) ?? []
+    return (
+      <div className="rounded-lg border border-teal-500/40 bg-teal-950/20 p-3 text-xs text-teal-100">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-teal-300">
+            Step 0 · memory_recall ({String(payload.count ?? memories.length)} prior notes)
+          </span>
+          <span className="font-mono text-slate-400">
+            {String(payload.injected_chars ?? 0)} chars
+          </span>
+        </div>
+        <div className="mt-2 space-y-1.5">
+          {memories.map((m) => (
+            <div key={m.memory_id} className="rounded border border-teal-500/25 bg-slate-950/80 p-2">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-teal-200">{m.outcome}</span>
+                {m.signals && m.signals.length > 0 && (
+                  <span className="text-slate-400">via {m.signals.join(' + ')}</span>
+                )}
+                {m.test_command && <span className="text-emerald-300">{m.test_command}</span>}
+              </div>
+              <p className="mt-1 text-slate-200">{m.summary}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  if (label === 'memory_saved') {
+    const files = (payload.files_touched as string[]) ?? []
+    return (
+      <div className="rounded-lg border border-teal-500/35 bg-teal-950/15 p-3 text-xs text-teal-100">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-teal-300">
+            Step {event.step_number} · memory_saved ({String(payload.outcome ?? 'saved')})
+          </span>
+          {payload.test_command ? (
+            <span className="font-mono text-emerald-300">{String(payload.test_command)}</span>
+          ) : null}
+        </div>
+        {files.length > 0 && (
+          <div className="mt-1 font-mono text-[11px] text-slate-400">files: {files.join(', ')}</div>
+        )}
+        <p className="mt-1 text-slate-200">{String(payload.summary ?? '')}</p>
+      </div>
+    )
+  }
+
+  if (label === 'error') {
+    return (
+      <div className="rounded-lg border border-rose-500/40 bg-rose-950/25 p-3 text-xs text-rose-200">
+        <span className="font-semibold">Step {event.step_number} · error:</span>{' '}
+        <span className="font-mono">{String(payload.error ?? event.payload_json)}</span>
+      </div>
+    )
+  }
+
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2 text-xs text-slate-300">
       <span className="font-semibold text-slate-200">Step {event.step_number} · {label}</span>{' '}

@@ -8,6 +8,7 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import DEFAULT_PRICING, MODEL_PRICING, estimate_max_cost_usd
+from app.memory.store import derive_repo_key
 from app.persistence.db import utc_now
 from app.services.repository_importer import (
     MAX_ARCHIVE_BYTES,
@@ -79,6 +80,7 @@ class CreateRunRequest(BaseModel):
     max_cost_usd: float = Field(0.50, gt=0, le=100)
     max_seconds: int = Field(300, ge=5, le=7200)
     permission_mode: Literal["interactive", "autonomous"] = "interactive"
+    enable_memory: bool = True
 
     @field_validator("task", "model", "repo_path")
     @classmethod
@@ -168,6 +170,51 @@ async def import_github(req: GitHubImportRequest, request: Request) -> dict[str,
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get("/memories")
+async def list_memories(
+    request: Request,
+    repo_key: str | None = None,
+    repo_path: str | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    store = request.app.state.run_manager.store
+    resolved_key: str | None = repo_key.strip() if repo_key and repo_key.strip() else None
+    if resolved_key is None and repo_path and repo_path.strip():
+        candidate = Path(repo_path.strip()).expanduser()
+        if not candidate.is_dir():
+            return {"repo_key": None, "memories": []}
+        resolved_key = derive_repo_key(str(candidate))
+    memories = await store.list_memories(repo_key=resolved_key, limit=min(max(limit, 1), 200))
+    return {"repo_key": resolved_key, "memories": memories}
+
+
+@router.delete("/memories/{memory_id}")
+async def delete_memory(memory_id: str, request: Request) -> dict[str, Any]:
+    store = request.app.state.run_manager.store
+    deleted = await store.delete_memory(memory_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Memory '{memory_id}' not found.")
+    return {"memory_id": memory_id, "deleted": True}
+
+
+@router.delete("/memories")
+async def clear_memories(
+    request: Request,
+    repo_key: str | None = None,
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    store = request.app.state.run_manager.store
+    resolved_key: str | None = repo_key.strip() if repo_key and repo_key.strip() else None
+    if resolved_key is None and repo_path and repo_path.strip():
+        candidate = Path(repo_path.strip()).expanduser()
+        if candidate.is_dir():
+            resolved_key = derive_repo_key(str(candidate))
+    if not resolved_key:
+        raise HTTPException(status_code=422, detail="Provide a valid repo_key or repo_path to clear.")
+    deleted = await store.clear_repo_memories(resolved_key)
+    return {"repo_key": resolved_key, "deleted": deleted}
+
+
 @router.post("/runs")
 async def create_run(req: CreateRunRequest, request: Request) -> dict[str, Any]:
     manager = request.app.state.run_manager
@@ -182,6 +229,7 @@ async def create_run(req: CreateRunRequest, request: Request) -> dict[str, Any]:
             max_seconds=req.max_seconds,
             test_command=(req.test_command.strip() if req.test_command else None) or None,
             permission_mode=req.permission_mode,
+            enable_memory=req.enable_memory,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
