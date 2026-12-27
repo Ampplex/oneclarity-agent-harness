@@ -227,6 +227,58 @@ def _clean_snippet(text: str, max_len: int) -> str:
     return compact[: max_len - 3].rstrip() + "..."
 
 
+def _changed_code_fragments(old_text: str, new_text: str) -> tuple[str, str] | None:
+    def code_lines(text: str) -> list[str]:
+        lines = []
+        for line in text.splitlines():
+            code = re.sub(r"\s+#.*$", "", line).strip()
+            if code:
+                lines.append(code)
+        return lines
+
+    changed_lines = next(
+        (
+            (old_line, new_line)
+            for old_line, new_line in zip(code_lines(old_text), code_lines(new_text))
+            if old_line != new_line
+        ),
+        None,
+    )
+    if changed_lines is None:
+        return None
+    old_line, new_line = changed_lines
+
+    prefix = 0
+    while prefix < min(len(old_line), len(new_line)) and old_line[prefix] == new_line[prefix]:
+        prefix += 1
+
+    suffix = 0
+    while (
+        suffix < len(old_line) - prefix
+        and suffix < len(new_line) - prefix
+        and old_line[-suffix - 1] == new_line[-suffix - 1]
+    ):
+        suffix += 1
+
+    while (
+        prefix > 0
+        and old_line[prefix - 1].isalnum()
+        and new_line[prefix - 1].isalnum()
+    ):
+        prefix -= 1
+
+    old_fragment = old_line[prefix : len(old_line) - suffix]
+    new_fragment = new_line[prefix : len(new_line) - suffix]
+    if (
+        not old_fragment
+        or not new_fragment
+        or old_fragment == new_fragment
+        or max(len(old_fragment), len(new_fragment)) > 40
+    ):
+        return None
+    return old_fragment, new_fragment
+
+
 def distill_run_memory(
     *,
     run_id: str,
@@ -293,9 +345,12 @@ def distill_run_memory(
                     seen_touched.add(rel_path)
                     files_touched.append(rel_path)
                 if name == "edit_file" and rel_path and len(edit_facts) < 3:
-                    old_s = _clean_snippet(str(args.get("old_str") or ""), 45)
-                    new_s = _clean_snippet(str(args.get("new_str") or ""), 45)
-                    if old_s and new_s and len(old_s) <= 40 and len(new_s) <= 40:
+                    changes = _changed_code_fragments(
+                        str(args.get("old_str") or ""),
+                        str(args.get("new_str") or ""),
+                    )
+                    if changes:
+                        old_s, new_s = changes
                         edit_facts.append(f"{rel_path}: `{old_s}` -> `{new_s}`")
                     else:
                         edit_facts.append(f"edited {rel_path}")
@@ -329,6 +384,7 @@ def distill_run_memory(
     test_command = last_passing_test_cmd or last_any_test_cmd
     files_touched = files_touched[:12]
     extra_inspected = [path for path in files_inspected if path not in seen_touched][:6]
+    edit_facts = list(dict.fromkeys(edit_facts))
 
     parts: list[str] = []
     if outcome == "verified_fix":
@@ -464,8 +520,9 @@ def format_memory_block(
         return ""
 
     header = (
-        "[CROSS-RUN REPO MEMORY: factual trace notes from prior isolated runs; "
-        "prior edits may not exist in the current workspace, so inspect current files before editing]"
+        "[CROSS-RUN REPO MEMORY: factual history from prior isolated workspaces; "
+        "prior edits are not carried into this run. Treat these as historical notes, inspect current "
+        "files, and trust their contents before editing]"
     )
     lines = [header]
     used = len(header)

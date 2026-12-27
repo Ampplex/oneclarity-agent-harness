@@ -13,6 +13,7 @@ from app.core.agent_loop import STATIC_SYSTEM_PROMPT, AgentLoop
 from app.main import create_app
 from app.memory.store import (
     TfidfNgramScorer,
+    _changed_code_fragments,
     build_fts_query,
     derive_repo_key,
     format_memory_block,
@@ -91,6 +92,12 @@ def test_tfidf_ngram_scorer_catches_morphological_variants() -> None:
     assert scores[0] > 0.05
 
 
+def test_edit_fact_skips_unchanged_line_when_new_lines_are_added() -> None:
+    old_text = "from csv_exporter import export_csv\n\ndef test_existing():\n    pass"
+    new_text = old_text + "\n\n\ndef test_added():\n    pass"
+    assert _changed_code_fragments(old_text, new_text) is None
+
+
 @pytest.mark.asyncio
 async def test_cross_run_memory_saves_verified_fix_and_recalls_at_step_zero(tmp_path: Path) -> None:
     store = TraceStore(tmp_path / "mem.db")
@@ -105,7 +112,11 @@ async def test_cross_run_memory_saves_verified_fix_and_recalls_at_step_zero(tmp_
                     ToolCall(
                         "tc1",
                         "edit_file",
-                        {"path": "exporter.py", "old_str": "rows[:-1]", "new_str": "rows"},
+                        {
+                            "path": "exporter.py",
+                            "old_str": " for row in rows[:-1]: # Seeded bug: drops the last row\n writer.writerow(row)",
+                            "new_str": " for row in rows:\n writer.writerow(row)",
+                        },
                     )
                 ],
                 usage=TokenUsage(input_tokens=100, output_tokens=30),
@@ -236,6 +247,7 @@ async def test_fts5_punctuation_safety_and_verified_provenance_boost(tmp_path: P
     block = format_memory_block(results, max_chars=1200)
     assert "[PRIOR VERIFIED RUN]" in block
     assert "[PRIOR FAILED/STOPPED RUN" in block
+    assert "prior edits are not carried into this run" in block
     assert len(block) <= 1200
 
     # Unrelated query still falls back to recent verified repo context
