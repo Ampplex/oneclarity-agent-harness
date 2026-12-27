@@ -16,6 +16,7 @@ from app.memory.store import (
     _changed_code_fragments,
     build_fts_query,
     derive_repo_key,
+    distill_run_memory,
     format_memory_block,
     retrieve_repo_memories,
 )
@@ -96,6 +97,89 @@ def test_edit_fact_skips_unchanged_line_when_new_lines_are_added() -> None:
     old_text = "from csv_exporter import export_csv\n\ndef test_existing():\n    pass"
     new_text = old_text + "\n\n\ndef test_added():\n    pass"
     assert _changed_code_fragments(old_text, new_text) is None
+
+
+def test_edit_fact_preserves_snake_case_identifiers() -> None:
+    old_text = "for row in csv_rows[:-1]:  # drops last row\n    writer.writerow(row)"
+    new_text = "for row in csv_rows:\n    writer.writerow(row)"
+    assert _changed_code_fragments(old_text, new_text) == ("csv_rows[:-1]", "csv_rows")
+
+
+def test_distill_deduplicates_edit_facts_before_three_item_cap() -> None:
+    events = [
+        {
+            "event_type": "model_call",
+            "payload_json": json.dumps(
+                {
+                    "tool_calls": [
+                        {
+                            "id": "t1",
+                            "name": "edit_file",
+                            "arguments": {"path": "a.py", "old_str": "x", "new_str": "x\ny"},
+                        },
+                        {
+                            "id": "t2",
+                            "name": "edit_file",
+                            "arguments": {"path": "a.py", "old_str": "x", "new_str": "x\nz"},
+                        },
+                        {
+                            "id": "t3",
+                            "name": "edit_file",
+                            "arguments": {"path": "a.py", "old_str": "x", "new_str": "x\nw"},
+                        },
+                        {
+                            "id": "t4",
+                            "name": "edit_file",
+                            "arguments": {"path": "b.py", "old_str": "v1", "new_str": "v2"},
+                        },
+                    ]
+                }
+            ),
+        },
+        {
+            "event_type": "tool_result",
+            "payload_json": json.dumps({"tool_call_id": "t1", "name": "edit_file", "ok": True}),
+        },
+        {
+            "event_type": "tool_result",
+            "payload_json": json.dumps({"tool_call_id": "t2", "name": "edit_file", "ok": True}),
+        },
+        {
+            "event_type": "tool_result",
+            "payload_json": json.dumps({"tool_call_id": "t3", "name": "edit_file", "ok": True}),
+        },
+        {
+            "event_type": "tool_result",
+            "payload_json": json.dumps({"tool_call_id": "t4", "name": "edit_file", "ok": True}),
+        },
+        {
+            "event_type": "verification",
+            "payload_json": json.dumps(
+                {
+                    "passed": True,
+                    "skipped": False,
+                    "command": "pytest -q",
+                    "output": "1 passed",
+                }
+            ),
+        },
+    ]
+
+    mem = distill_run_memory(
+        run_id="r-dedup",
+        repo_key="/repos/app",
+        task="Update a.py and b.py",
+        events=events,
+        status="COMPLETED",
+        stop_reason="Verification passed.",
+        final_message="Perfect! All done.",
+    )
+
+    assert mem is not None
+    assert "edited a.py" in mem.summary
+    assert "b.py: `v1` -> `v2`" in mem.summary
+    assert mem.summary.count("edited a.py") == 1
+    assert "Perfect!" not in mem.summary
 
 
 @pytest.mark.asyncio

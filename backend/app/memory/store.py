@@ -227,6 +227,10 @@ def _clean_snippet(text: str, max_len: int) -> str:
     return compact[: max_len - 3].rstrip() + "..."
 
 
+def _is_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
 def _changed_code_fragments(old_text: str, new_text: str) -> tuple[str, str] | None:
     def code_lines(text: str) -> list[str]:
         lines = []
@@ -262,8 +266,8 @@ def _changed_code_fragments(old_text: str, new_text: str) -> tuple[str, str] | N
 
     while (
         prefix > 0
-        and old_line[prefix - 1].isalnum()
-        and new_line[prefix - 1].isalnum()
+        and _is_ident_char(old_line[prefix - 1])
+        and _is_ident_char(new_line[prefix - 1])
     ):
         prefix -= 1
 
@@ -344,18 +348,22 @@ def distill_run_memory(
                 if rel_path and rel_path not in seen_touched:
                     seen_touched.add(rel_path)
                     files_touched.append(rel_path)
-                if name == "edit_file" and rel_path and len(edit_facts) < 3:
-                    changes = _changed_code_fragments(
-                        str(args.get("old_str") or ""),
-                        str(args.get("new_str") or ""),
-                    )
-                    if changes:
-                        old_s, new_s = changes
-                        edit_facts.append(f"{rel_path}: `{old_s}` -> `{new_s}`")
-                    else:
-                        edit_facts.append(f"edited {rel_path}")
-                elif name == "write_file" and rel_path and len(edit_facts) < 3:
-                    edit_facts.append(f"wrote {rel_path}")
+                if rel_path and len(edit_facts) < 3:
+                    fact: str | None = None
+                    if name == "edit_file":
+                        changes = _changed_code_fragments(
+                            str(args.get("old_str") or ""),
+                            str(args.get("new_str") or ""),
+                        )
+                        if changes:
+                            old_s, new_s = changes
+                            fact = f"{rel_path}: `{old_s}` -> `{new_s}`"
+                        else:
+                            fact = f"edited {rel_path}"
+                    elif name == "write_file":
+                        fact = f"wrote {rel_path}"
+                    if fact and fact not in edit_facts:
+                        edit_facts.append(fact)
 
         elif etype == "verification":
             last_verification = payload
@@ -384,7 +392,6 @@ def distill_run_memory(
     test_command = last_passing_test_cmd or last_any_test_cmd
     files_touched = files_touched[:12]
     extra_inspected = [path for path in files_inspected if path not in seen_touched][:6]
-    edit_facts = list(dict.fromkeys(edit_facts))
 
     parts: list[str] = []
     if outcome == "verified_fix":
