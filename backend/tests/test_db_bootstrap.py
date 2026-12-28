@@ -73,6 +73,34 @@ def test_download_verifies_and_atomically_installs_seed(tmp_path: Path, monkeypa
     assert db_bootstrap.ensure_seed_database(destination, expected_sha256="0" * 64) is False
 
 
+def test_download_replaces_empty_database_created_during_bootstrap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = make_seed_archive(tmp_path)
+    destination = tmp_path / "harness.db"
+    digest = hashlib.sha256(payload).hexdigest()
+
+    class RacingSeedResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            with sqlite3.connect(destination) as db:
+                db.execute("CREATE TABLE benchmark_runs (batch_id TEXT, trace_run_id TEXT)")
+                db.execute("CREATE TABLE runs (run_id TEXT)")
+                db.execute("CREATE TABLE events (event_id TEXT)")
+
+    monkeypatch.setattr(
+        db_bootstrap,
+        "urlopen",
+        lambda *args, **kwargs: RacingSeedResponse(payload),
+    )
+
+    assert db_bootstrap.ensure_seed_database(destination, expected_sha256=digest) is True
+    db_bootstrap._validate_seed(destination)
+
+
 def test_checksum_mismatch_does_not_create_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     payload = make_seed_archive(tmp_path)
     destination = tmp_path / "harness.db"

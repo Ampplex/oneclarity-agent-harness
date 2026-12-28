@@ -104,6 +104,38 @@ def ensure_seed_database(
         try:
             os.link(database_path, destination)
         except FileExistsError:
+            try:
+                with sqlite3.connect(destination) as existing:
+                    tables = {
+                        row[0]
+                        for row in existing.execute(
+                            "SELECT name FROM sqlite_master WHERE type = 'table'"
+                        )
+                    }
+                    benchmark_count = (
+                        existing.execute("SELECT COUNT(*) FROM benchmark_runs").fetchone()[0]
+                        if "benchmark_runs" in tables
+                        else 0
+                    )
+                    run_count = (
+                        existing.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+                        if "runs" in tables
+                        else 0
+                    )
+                    event_count = (
+                        existing.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+                        if "events" in tables
+                        else 0
+                    )
+            except sqlite3.Error:
+                logger.info("Database appeared during seed download; leaving it unchanged")
+                return False
+
+            if benchmark_count == 0 and run_count == 0 and event_count == 0:
+                os.replace(database_path, destination)
+                logger.info("Replaced empty database created during seed download with verified 90-run benchmark seed")
+                return True
+
             logger.info("Database appeared during seed download; leaving it unchanged")
             return False
 
