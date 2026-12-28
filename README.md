@@ -38,6 +38,10 @@ To stop the foreground Compose stack, press `Ctrl+C`.
 
 ## Deliverables
 
+## Architecture
+
+![OneClarity Agent Harness architecture](docs/architecture.png)
+
 | Artifact | Path |
 |---|---|
 | Design note (2-page limit) | [`docs/design_note.md`](docs/design_note.md) |
