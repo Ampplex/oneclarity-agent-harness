@@ -10,6 +10,28 @@ interface FailureHint {
 }
 
 function detectFailure(run: RunRecord | null, events: TraceEvent[]): FailureHint | null {
+  const stoppedStatuses = ['STOPPED_LOOP', 'STOPPED_BUDGET', 'STOPPED_USER']
+
+  if (run && stoppedStatuses.includes(run.status)) {
+    const terminalEvent = [...events]
+      .reverse()
+      .find((ev) => {
+        if (ev.event_type !== 'status_change') return false
+        const p = parsePayload<{ status?: string }>(ev.payload_json)
+        return p.status === run.status
+      })
+    const terminalPayload = terminalEvent
+      ? parsePayload<{ reason?: string }>(terminalEvent.payload_json)
+      : null
+    const reason = run.stop_reason?.trim() || terminalPayload?.reason?.trim()
+    const latestStep = events.reduce((max, ev) => Math.max(max, ev.step_number || 0), 0)
+
+    return {
+      step: terminalEvent?.step_number || latestStep || 1,
+      summary: reason ? `${run.status}: ${reason}` : `${run.status}: Run stopped before completion.`,
+    }
+  }
+
   for (const ev of events) {
     if (ev.event_type === 'verification') {
       const p = parsePayload<{ passed?: boolean; command?: string; exit_code?: number }>(ev.payload_json)
@@ -26,7 +48,7 @@ function detectFailure(run: RunRecord | null, events: TraceEvent[]): FailureHint
     }
     if (ev.event_type === 'status_change') {
       const p = parsePayload<{ status?: string; reason?: string }>(ev.payload_json)
-      if (p.status && ['STOPPED_LOOP', 'STOPPED_BUDGET', 'STOPPED_USER', 'FAILED'].includes(p.status)) {
+      if (p.status && ['STOPPED_LOOP', 'STOPPED_BUDGET', 'STOPPED_USER'].includes(p.status)) {
         return {
           step: ev.step_number || 1,
           summary: `${p.status}: ${p.reason ?? 'Run stopped before completion.'}`,
@@ -43,7 +65,22 @@ function detectFailure(run: RunRecord | null, events: TraceEvent[]): FailureHint
       }
     }
   }
-  if (run && ['STOPPED_LOOP', 'STOPPED_BUDGET', 'STOPPED_USER', 'FAILED'].includes(run.status)) {
+  if (run?.status === 'FAILED') {
+    const failedEvent = [...events].reverse().find((ev) =>
+      ev.event_type === 'error' ||
+      (ev.event_type === 'status_change' &&
+        parsePayload<{ status?: string }>(ev.payload_json).status === 'FAILED')
+    )
+    const failedPayload = failedEvent?.event_type === 'status_change'
+      ? parsePayload<{ reason?: string }>(failedEvent.payload_json)
+      : null
+    const reason = run.stop_reason?.trim() || failedPayload?.reason?.trim()
+    return {
+      step: failedEvent?.step_number || 1,
+      summary: reason ? `Runtime error: ${reason}` : 'Runtime error: Run failed before completion.',
+    }
+  }
+  if (run && stoppedStatuses.includes(run.status)) {
     return { step: 1, summary: `Run finished with status ${run.status}.` }
   }
   return null
