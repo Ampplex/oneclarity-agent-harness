@@ -73,6 +73,14 @@ pytest
 
 Live Bedrock tests are skipped by default. To run them, set `BEDROCK_TEST_MODEL` and make valid Bedrock credentials available in the test process.
 
+To run only the eight harness-requirement checks:
+
+```sh
+pytest -q backend/tests/harness_requirements
+```
+
+See [the harness requirement test README](backend/tests/harness_requirements/README.md) for the test-to-requirement mapping.
+
 ## Running benchmarks
 
 Benchmark sweeps require Harbor CLI, a model ID, and provider credentials configured in `.env`. After creating and filling in `.env`, set the model and Harbor environment-file path in your shell:

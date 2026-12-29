@@ -12,7 +12,7 @@ from app.tools.registry import ToolRegistry
 
 
 @pytest.mark.asyncio
-async def test_sleep_9999_killed_at_timeout(tmp_path: Path):
+async def test_sandbox_kills_long_running_command_at_timeout(tmp_path: Path):
     """Pass Test #3a: sleep 9999 is killed reliably at the timeout limit."""
     sandbox = DockerSandboxBackend(host_repo_path=tmp_path)
     await sandbox.start()
@@ -34,7 +34,7 @@ async def test_sleep_9999_killed_at_timeout(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_host_filesystem_and_network_isolation(tmp_path: Path):
+async def test_sandbox_blocks_host_filesystem_and_network(tmp_path: Path):
     """Pass Test #3b & #3c: host filesystem unreachable, path/symlink escapes blocked, network disabled."""
     (tmp_path / "escape_link").symlink_to("/etc/passwd")
     sandbox = DockerSandboxBackend(
@@ -86,35 +86,9 @@ async def test_host_filesystem_and_network_isolation(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_malformed_tool_calls_return_readable_errors(tmp_path: Path):
-    """Pass Test #2: malformed calls (missing fields, extra fields, wrong types, unknown tool) fail cleanly."""
-    sandbox = DockerSandboxBackend(host_repo_path=tmp_path)
-    await sandbox.start()
-    try:
-        registry = ToolRegistry(sandbox)
-
-        r1 = await registry.execute("edit_file", {"path": "a.py", "old_str": "x"})
-        assert not r1.ok and "new_str" in r1.output
-
-        r2 = await registry.execute("read_file", {"path": "a.py", "bogus_field": 123})
-        assert not r2.ok and "bogus_field" in r2.output
-
-        r3 = await registry.execute("nonexistent_tool", {})
-        assert not r3.ok and "Unknown tool" in r3.output
-
-        r4 = await registry.execute("read_file", {"path": "a.py", "start_line": "not-an-int"})
-        assert not r4.ok and "start_line" in r4.output
-
-        r5 = await registry.execute("read_file", ["not-a-dict"])
-        assert not r5.ok and "expected a JSON object" in r5.output
-    finally:
-        await sandbox.stop(remove=True)
-
-
-@pytest.mark.asyncio
-async def test_seeded_bugfix_runs_fully_inside_docker_sandbox(tmp_path: Path):
+async def test_agent_loop_runs_seeded_bugfix_inside_sandbox(tmp_path: Path):
     """End-to-end bugfix executed entirely inside Docker."""
-    fixture_src = Path(__file__).parent / "fixtures" / "seeded_repo"
+    fixture_src = Path(__file__).resolve().parent.parent / "fixtures" / "seeded_repo"
     work_repo = tmp_path / "repo"
     shutil.copytree(fixture_src, work_repo)
 

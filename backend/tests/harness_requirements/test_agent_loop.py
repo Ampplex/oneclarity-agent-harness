@@ -11,8 +11,8 @@ from app.tools.registry import ToolRegistry
 
 
 @pytest.mark.asyncio
-async def test_day1_seeded_bugfix_end_to_end(tmp_path: Path):
-    fixture_src = Path(__file__).parent / "fixtures" / "seeded_repo"
+async def test_agent_loop_fixes_seeded_bug_and_proves_it(tmp_path: Path):
+    fixture_src = Path(__file__).resolve().parent.parent / "fixtures" / "seeded_repo"
     work_repo = tmp_path / "repo"
     shutil.copytree(fixture_src, work_repo)
 
